@@ -189,7 +189,7 @@ overrides:
 packageExtensionsChecksum: sha256-iI1IoHYWvuJSK67BH9RIVizB3pzhP306C2a79Ve8Y9o=
 
 patchedDependencies:
-  bedrock-protocol@3.62.0: 94cfccf052ff475c414a554884713c955c2d8adefe94d43b0089c69fd4e8ff5e
+  bedrock-protocol@3.62.0: 210a086d792ac39095e42352e11367547ed78674a220883a414d0497029ac922
   mineflayer-armor-manager@2.0.1: c9eacbaa8216eda33fbd3e0076148b75a987163663b93153351d8b39ab13d57e
   mineflayer-auto-eat@5.0.3: ac0a87efa86ea438b92da285435fb3fcc49fb30642e4ef79df934895ebbd782f
   mineflayer-collectblock@1.6.0: d5d5059fc7aa027251f654c685c568990572791abfc4c27ee62c76a501ba38a8
@@ -256,7 +256,7 @@ importers:
         version: link:../bedrock-data
       bedrock-protocol:
         specifier: 3.62.0
-        version: 3.62.0(patch_hash=94cfccf052ff475c414a554884713c955c2d8adefe94d43b0089c69fd4e8ff5e)(supports-color@7.2.0)
+        version: 3.62.0(patch_hash=210a086d792ac39095e42352e11367547ed78674a220883a414d0497029ac922)(supports-color@7.2.0)
       minecraft-data:
         specifier: 3.120.0
         version: 3.120.0
@@ -2732,7 +2732,7 @@ snapshots:
 
   base64-js@1.5.1: {}
 
-  bedrock-protocol@3.62.0(patch_hash=94cfccf052ff475c414a554884713c955c2d8adefe94d43b0089c69fd4e8ff5e)(supports-color@7.2.0):
+  bedrock-protocol@3.62.0(patch_hash=210a086d792ac39095e42352e11367547ed78674a220883a414d0497029ac922)(supports-color@7.2.0):
     dependencies:
       debug: 4.4.3(supports-color@7.2.0)
       json-bigint: 1.0.0

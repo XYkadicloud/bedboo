@@ -2,6 +2,7 @@
 
 const { describe, it } = require('node:test')
 const assert = require('assert')
+const http = require('node:http')
 const { EventEmitter } = require('events')
 const { validateDecision, parseModelText, AIController } = require('../src/ai')
 
@@ -19,7 +20,13 @@ describe('AI decision validation', () => {
     assert.throws(() => validateDecision({ action: 'skill', skill: 'mine', args: { item: 'stone', count: 641 } }), /count/)
     assert.throws(() => validateDecision({ action: 'skill', skill: 'mine', args: { all: [{ item: 'stone', count: 0 }] } }), /mine.all count/)
     assert.throws(() => validateDecision({ action: 'skill', skill: 'build', args: { blueprint: 'house5x5', origin: { x: 0.5, y: 64, z: 0 } } }), /build.origin.x/)
+    assert.throws(() => validateDecision({ action: 'skill', skill: 'deposit', args: { position: { x: 1, y: 64.5, z: 3 } } }), /deposit.position.y/)
     assert.throws(() => validateDecision({ action: 'skill', skill: 'sleep', args: { shelter: 'yes' } }), /sleep.shelter/)
+  })
+
+  it('accepts a bounded deposit coordinate', () => {
+    const decision = validateDecision({ action: 'skill', skill: 'deposit', args: { items: ['oak_log'], position: { x: -4, y: 64, z: 12 } } })
+    assert.deepStrictEqual(decision.args.position, { x: -4, y: 64, z: 12 })
   })
 })
 
@@ -68,6 +75,27 @@ describe('AI controller safety and script commands', () => {
     ai.stop()
   })
 
+  it('emits chat events for the JSONL event stream and state snapshot', () => {
+    const { agent } = fakeAgent()
+    const ai = new AIController(agent)
+    const seen = []
+    ai.on('chat', entry => seen.push(entry))
+    ai._remember('Rin', 'please follow me')
+    assert.deepStrictEqual(seen, [{ who: 'Rin', text: 'please follow me', position: 'chat', at: seen[0].at }])
+    assert.equal(ai.snapshot().chat[0].text, 'please follow me')
+  })
+
+  it('accepts exact container coordinates in a chat deposit command', async () => {
+    const { agent, bot } = fakeAgent()
+    bot.blockAt = () => null
+    const ai = new AIController(agent, { owner: 'Rin', mode: 'script' })
+    await ai.executeScript('deposit at 12 64 -4 oak_log birch_log', { owner: true })
+    assert.deepStrictEqual(agent.calls[0], {
+      skill: 'deposit',
+      args: { position: { x: 12, y: 64, z: -4 }, items: ['oak_log', 'birch_log'], confirmed: false }
+    })
+  })
+
   it('hybrid mode runs explicit skills and hot keyword rules without calling the model', async () => {
     const { agent, bot } = fakeAgent()
     const ai = new AIController(agent, { owner: 'Rin', mode: 'hybrid', keywords: [{ match: '跟我走', command: 'follow {player}' }] })
@@ -94,6 +122,23 @@ describe('AI controller safety and script commands', () => {
     assert.equal(ai.matchKeyword('请跟着我'), 'follow {player}')
   })
 
+  it('keeps runtime model keys out of exposed control state', () => {
+    const { agent } = fakeAgent()
+    const ai = new AIController(agent)
+    ai.configure({ apiKey: 'test-secret-key' })
+    assert.equal(ai.apiKey, 'test-secret-key')
+    assert.equal(ai.controlState().apiKey, undefined)
+    assert.equal(ai.controlState().apiKeyConfigured, true)
+  })
+
+  it('keeps AI snapshots compact while exposing every inventory type to the panel and MCP', () => {
+    const { agent, bot } = fakeAgent()
+    bot.inventory.items = () => Array.from({ length: 31 }, (_, index) => ({ name: 'item_' + index, count: index + 1 }))
+    const ai = new AIController(agent)
+    assert.equal(Object.keys(ai.snapshot().inventory).length, 30)
+    assert.equal(Object.keys(ai.panelState().inventory).length, 31)
+  })
+
   it('shows food nutrition, allows natural resource gathering, and guards building blocks', () => {
     const { agent, bot } = fakeAgent()
     bot.food = 13
@@ -116,5 +161,48 @@ describe('AI controller safety and script commands', () => {
     const started = Date.now()
     await assert.rejects(ai.askModel({ trigger: 'test', snapshot: {} }), /timed out after 10 ms/)
     assert.ok(Date.now() - started < 1000)
+  })
+
+  it('tests direct AI connection without executing the model decision', async () => {
+    const { agent } = fakeAgent()
+    const ai = new AIController(agent, { model: 'local-model', llm: async () => ({ action: 'wait', args: {}, reason: '接口可用' }) })
+    assert.deepStrictEqual(await ai.testModel(), { ok: true, model: 'local-model', action: 'wait' })
+    assert.deepStrictEqual(agent.calls, [])
+    const invalid = new AIController(agent, { llm: async () => ({ action: 'skill', skill: 'goto', args: { x: 1, y: 64, z: 1 } }) })
+    await assert.rejects(invalid.testModel(), /未按要求返回 wait JSON/)
+    assert.deepStrictEqual(agent.calls, [])
+  })
+
+  it('calls an OpenAI-compatible API with the configured key and JSON-only test prompt', async () => {
+    const { agent } = fakeAgent()
+    let received
+    const server = http.createServer((request, response) => {
+      let body = ''
+      request.setEncoding('utf8')
+      request.on('data', chunk => { body += chunk })
+      request.on('end', () => {
+        received = { url: request.url, authorization: request.headers.authorization, body: JSON.parse(body) }
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ choices: [{ message: { content: '{"action":"wait","args":{},"reason":"本机模拟接口正常"}' } }] }))
+      })
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = server.address()
+      const ai = new AIController(agent, {
+        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        apiKey: 'local-test-secret',
+        model: 'local-model'
+      })
+      assert.deepStrictEqual(await ai.testModel(), { ok: true, model: 'local-model', action: 'wait' })
+      assert.equal(received.url, '/v1/chat/completions')
+      assert.equal(received.authorization, 'Bearer local-test-secret')
+      assert.equal(received.body.model, 'local-model')
+      assert.deepStrictEqual(received.body.response_format, { type: 'json_object' })
+      assert.match(received.body.messages[0].content, /Minecraft/)
+      assert.deepStrictEqual(agent.calls, [])
+    } finally {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    }
   })
 })

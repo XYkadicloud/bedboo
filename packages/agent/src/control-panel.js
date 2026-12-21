@@ -93,11 +93,31 @@ class ControlPanel {
     const pathname = new URL(request.url, 'http://' + request.headers.host).pathname
     if (request.method === 'GET' && CONTENT_TYPES[pathname]) return this._static(pathname, response)
     if (request.method === 'GET' && pathname === '/state') return json(response, 200, this.controller.panelState())
-    if (request.method !== 'POST' || !['/command', '/config'].includes(pathname)) return json(response, 404, { error: '地址不存在' })
+    if (request.method !== 'POST' || !['/command', '/config', '/test-ai', '/mcp'].includes(pathname)) return json(response, 404, { error: '地址不存在' })
     if (request.headers['x-bedboo'] !== this.csrf) return json(response, 403, { error: '本机请求校验失败，请刷新页面' })
     if (!String(request.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return json(response, 415, { error: '需要 application/json' })
     const body = await this._readJson(request)
     if (!body || typeof body !== 'object' || Array.isArray(body)) return json(response, 400, { error: '请求内容必须是 JSON 对象' })
+    if (pathname === '/test-ai') {
+      if (Object.keys(body).length) return json(response, 400, { error: '连接测试不接收参数' })
+      if (typeof this.controller.testModel !== 'function') return json(response, 503, { error: 'AIController 未提供连接测试' })
+      try { return json(response, 200, await this.controller.testModel()) } catch (error) { return json(response, 502, { error: error.message }) }
+    }
+    if (pathname === '/mcp') {
+      if (Object.keys(body).some(key => key !== 'action') || !['status', 'start-http', 'stop-http'].includes(body.action)) return json(response, 400, { error: 'MCP 操作无效' })
+      const mcp = this.controller.mcpServer
+      if (!mcp) return json(response, 503, { error: 'MCP 服务器对象不可用' })
+      try {
+        if (body.action === 'status') return json(response, 200, { running: Boolean(mcp.httpServer?.listening), url: mcp.httpServer?.listening ? mcp.url : null, token: mcp.httpServer?.listening ? mcp.token : null, enabled: mcp.enabled })
+        if (body.action === 'start-http') {
+          this.controller.configure({ mcpEnabled: true })
+          await mcp.startHttp({ host: '127.0.0.1', port: 0 })
+          return json(response, 200, { running: true, url: mcp.url, token: mcp.token, enabled: mcp.enabled })
+        }
+        await mcp.stopHttp()
+        return json(response, 200, { running: false, enabled: mcp.enabled, transport: mcp.transport })
+      } catch (error) { return json(response, 400, { error: error.message }) }
+    }
     if (pathname === '/command') {
       if (typeof body.text !== 'string' || body.text.length > 240) return json(response, 400, { error: '指令长度必须在 1 到 240 字符之间' })
       try {

@@ -18,6 +18,28 @@ function fakeItem (name, count, extra = {}) {
   return { name, count, type: name, metadata: null, nbt: null, enchants: [], ...extra }
 }
 
+function mockContainer (bot, initial = []) {
+  const contents = [...initial]
+  const window = {
+    containerItems: () => contents,
+    deposit: async (type, metadata, count, nbt) => {
+      let remaining = count
+      for (let i = bot.inventory.items().length - 1; i >= 0 && remaining > 0; i--) {
+        const item = bot.inventory.items()[i]
+        if (item.type !== type || item.metadata !== metadata || item.nbt !== nbt) continue
+        const moved = Math.min(item.count, remaining)
+        contents.push(fakeItem(item.name, moved, { type: item.type, metadata: item.metadata, nbt: item.nbt, enchants: item.enchants }))
+        item.count -= moved
+        remaining -= moved
+        if (item.count === 0) bot.inventory.items().splice(i, 1)
+      }
+    },
+    close: async () => { bot.currentWindow = null }
+  }
+  bot.openBlock = async () => { bot.currentWindow = window; return window }
+  return window
+}
+
 describe('live control skills', () => {
   it('auto-registers follow, collect and deposit with the agent skill runner', () => {
     for (const name of ['follow', 'collect', 'deposit']) assert.equal(typeof skills[name], 'function', name)
@@ -97,13 +119,59 @@ describe('live control skills', () => {
     assert.equal(opened, 0, 'protected build zones alone do not establish ownership')
 
     agent.state.ownedContainers.push({ name: 'chest', pos: { x: 3, y: 64, z: 2 } })
+    const window = mockContainer(bot)
     const transferred = []
-    const window = { deposit: async (...args) => transferred.push(args), close: async () => { bot.currentWindow = null } }
+    const transfer = window.deposit
+    window.deposit = async (...args) => { transferred.push(args); return transfer(...args) }
     bot.openBlock = async () => { bot.currentWindow = window; opened++; return window }
     const result = await deposit.deposit(bot)
     assert.deepEqual(result.deposited, { cobblestone: 32, iron_ingot: 9 })
     assert.deepEqual(transferred.map(x => x[0]), ['cobblestone', 'iron_ingot'])
     assert.equal(opened, 1)
+  })
+
+  it('stores into an explicitly selected container after confirmation and rejects non-containers', async () => {
+    const bot = new EventEmitter()
+    const position = { x: 3, y: 64, z: 2 }
+    const box = { name: 'barrel', position: new Vec3(position.x, position.y, position.z) }
+    const items = [fakeItem('oak_log', 12)]
+    bot.registry = { itemsByName: { oak_log: { id: 'oak_log' } } }
+    bot.entity = { position: new Vec3(1, 64, 1) }
+    bot.inventory = { items: () => items }
+    bot.blockAt = () => box
+    let opened = 0
+    const agent = { state: { ownedContainers: [] } }
+    setContext(bot, { agent, log () {}, progress () {} })
+    const window = mockContainer(bot)
+    const openBlock = bot.openBlock
+    bot.openBlock = async (...args) => { opened++; return openBlock(...args) }
+    assert.equal(deposit.needsConfirmation(bot, ['oak_log'], position), true)
+    await assert.rejects(deposit.deposit(bot, { items: ['oak_log'], position }), err => err.code === 'CONFIRM_REQUIRED')
+    assert.equal(opened, 0)
+    const result = await deposit.deposit(bot, { items: ['oak_log'], position, confirmed: true })
+    assert.deepEqual(result, { deposited: { oak_log: 12 }, at: position })
+    assert.equal(window.containerItems()[0].count, 12)
+    assert.equal(items.length, 0)
+
+    items.push(fakeItem('oak_log', 1))
+    bot.blockAt = () => ({ name: 'stone', position: box.position })
+    await assert.rejects(deposit.deposit(bot, { items: ['oak_log'], position, confirmed: true }), err => err.code === 'UNSAFE')
+    assert.equal(opened, 1, 'the non-container target is rejected before opening a window')
+  })
+
+  it('reports verification failure when the server leaves the selected stack in the inventory', async () => {
+    const bot = new EventEmitter()
+    const position = { x: 0, y: 64, z: 0 }
+    const box = { name: 'chest', position: new Vec3(0, 64, 0) }
+    bot.registry = { itemsByName: { dirt: { id: 'dirt' } } }
+    bot.entity = { position: new Vec3(0, 64, 1) }
+    bot.inventory = { items: () => [fakeItem('dirt', 4)] }
+    bot.blockAt = () => box
+    const agent = { state: { ownedContainers: [{ name: 'chest', pos: position }] } }
+    setContext(bot, { agent, log () {}, progress () {} })
+    const window = { containerItems: () => [], deposit: async () => {}, close: async () => { bot.currentWindow = null } }
+    bot.openBlock = async () => { bot.currentWindow = window; return window }
+    await assert.rejects(deposit.deposit(bot, { position }), err => err.code === 'VERIFY' && err.details?.inventoryDelta === 0)
   })
 
   it('records a container only after the Agent blueprint passes block verification', async () => {

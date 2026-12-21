@@ -20,7 +20,7 @@ const ORES = new Set(['coal', 'raw_iron', 'raw_gold', 'raw_copper', 'diamond', '
 const SYSTEM_PROMPT = [
   '你是岁夏，Minecraft 基岩版生存服务器里的机器人玩家。脚本层负责动作执行。每轮只输出一个 JSON 对象，不要 markdown。',
   '格式为 {"say":"可选短句","action":"skill|chat|wait|confirm","skill":"obtain|mine|build|follow|goto|fight|collect|deposit|sleep|stop","args":{},"reason":"一句话理由","danger":false}。',
-  '参数表：obtain {item:string,count?:1..640}；mine {item?:string,block?:string,blocks?:string[],all?:[{item:string,count?:1..640}],count?:1..640,maxDistance?:1..256}；build {blueprint:"house5x5",origin?:{x:int,y:int,z:int},radius?:1..128,repairMs?:1000..600000}；follow {player:string,range?:1..8}；goto {x:int,y:-64..320,z:int,range?:0..16}；fight {target:string,count?:1..8,radius?:1..48}；collect {items?:string[],radius?:1..16}；deposit {items?:string[]}；sleep {shelter?:boolean,timeout?:30000..900000}；stop {}。',
+  '参数表：obtain {item:string,count?:1..640}；mine {item?:string,block?:string,blocks?:string[],all?:[{item:string,count?:1..640}],count?:1..640,maxDistance?:1..256}；build {blueprint:"house5x5",origin?:{x:int,y:int,z:int},radius?:1..128,repairMs?:1000..600000}；follow {player:string,range?:1..8}；goto {x:int,y:-64..320,z:int,range?:0..16}；fight {target:string,count?:1..8,radius?:1..48}；collect {items?:string[],radius?:1..16}；deposit {items?:string[],position?:{x:int,y:-64..320,z:int}}，可用聊天命令 deposit at x y z [item...] 指定箱子；sleep {shelter?:boolean,timeout?:30000..900000}；stop {}。',
   '主人的新指令优先。血量低于 8 或饥饿低于 6 时优先求生。夜晚没有可用床时选择 sleep，脚本会返回基地或挖三格封顶避夜。食物按快照 nutrition 的饱食回复量选择足够填补当前缺口的最小食物；血量很低时优先高饱和度的安全食物。',
   '开别人箱子、存入贵重物品、采集非自然建筑方块、拆建筑、攻击玩家、去下界或末地、斜杠命令、建造超过64个方块都要 action=confirm 且 danger=true。原木、泥土、石头、矿石等自然资源可正常采集。攻击玩家当前不支持，应该用 action=chat 说明。',
   '不要猜测快照中没有的玩家、物品和坐标。玩家闲聊时使用 action=chat。say 用自然中文短句。失败后阅读 lastFailure 和最近事件，不要原样重试。'
@@ -34,7 +34,7 @@ const PARAM_KEYS = Object.freeze({
   goto: ['x', 'y', 'z', 'range'],
   fight: ['target', 'count', 'radius'],
   collect: ['items', 'radius'],
-  deposit: ['items'],
+  deposit: ['items', 'position'],
   sleep: ['shelter', 'timeout'],
   stop: []
 })
@@ -104,6 +104,10 @@ function validateSkillArgs (skill, value) {
   } else if (skill === 'collect' || skill === 'deposit') {
     if (args.items !== undefined) args.items = validateNames(args.items, skill + '.items')
     if (skill === 'collect' && args.radius !== undefined && !integer(args.radius, 1, 16)) throw new Error('collect.radius must be 1..16')
+    if (skill === 'deposit' && args.position !== undefined) {
+      if (!object(args.position) || Object.keys(args.position).some(key => !['x', 'y', 'z'].includes(key))) throw new Error('deposit.position must contain integer x, y and z')
+      for (const key of ['x', 'y', 'z']) if (!integer(args.position[key], key === 'y' ? -64 : -30000000, key === 'y' ? 320 : 30000000)) throw new Error('deposit.position.' + key + ' is invalid')
+    }
   } else if (skill === 'sleep') {
     if (args.shelter !== undefined && typeof args.shelter !== 'boolean') throw new Error('sleep.shelter must be boolean')
     if (args.timeout !== undefined && !integer(args.timeout, 30000, 900000)) throw new Error('sleep.timeout must be 30000..900000')
@@ -169,6 +173,7 @@ class AIController extends EventEmitter {
     this.bot = agent.bot
     this.owner = options.owner ?? options.username ?? null
     this.mode = options.mode ?? 'script'
+    this.mcpEnabled = options.mcpEnabled !== false
     this.players = options.players ?? 'off'
     this.pollMs = options.pollMs == null ? 0 : Number(options.pollMs)
     this.paused = false
@@ -270,7 +275,7 @@ class AIController extends EventEmitter {
     if (this._nightTimer) clearInterval(this._nightTimer)
     this._nightTimer = null
     this.paused = true
-    this._clearPending()
+    this._clearPending('stopped')
     this.agent.off('event', this._onEvent)
   }
 
@@ -286,12 +291,13 @@ class AIController extends EventEmitter {
 
   configure (updates = {}) {
     if (!object(updates)) throw new Error('AI controller updates must be an object')
-    const allowed = ['mode', 'owner', 'players', 'prefix', 'keywords', 'pollMs', 'systemPrompt', 'baseUrl', 'apiKey', 'model', 'skills']
+    const allowed = ['mode', 'owner', 'players', 'prefix', 'keywords', 'pollMs', 'systemPrompt', 'baseUrl', 'apiKey', 'model', 'skills', 'mcpEnabled']
     for (const key of Object.keys(updates)) if (!allowed.includes(key)) throw new Error('configuration field ' + key + ' is not allowed')
     if (updates.mode !== undefined && !MODES.includes(updates.mode)) throw new Error('mode must be one of ' + MODES.join(', '))
     if (updates.players !== undefined && !PLAYER_MODES.includes(updates.players)) throw new Error('players must be one of ' + PLAYER_MODES.join(', '))
     if (updates.pollMs !== undefined && (!Number.isInteger(Number(updates.pollMs)) || Number(updates.pollMs) < 0 || Number(updates.pollMs) > 3600000 || (Number(updates.pollMs) > 0 && Number(updates.pollMs) < 1000))) throw new Error('pollMs must be 0 or 1000..3600000')
     if (updates.skills !== undefined && (!Array.isArray(updates.skills) || updates.skills.some(s => !SKILLS.includes(s)))) throw new Error('skills must be a list from the AI whitelist')
+    if (updates.mcpEnabled !== undefined && typeof updates.mcpEnabled !== 'boolean') throw new Error('mcpEnabled must be boolean')
     if (updates.systemPrompt !== undefined && (typeof updates.systemPrompt !== 'string' || updates.systemPrompt.length > 12000)) throw new Error('systemPrompt must be text up to 12000 characters')
     if (updates.prefix !== undefined && (typeof updates.prefix !== 'string' || updates.prefix.length > 32 || /[\r\n]/.test(updates.prefix))) throw new Error('prefix must be a short single-line string')
     const nextKeywords = updates.keywords === undefined ? this.keywords : normalizeKeywordRules(updates.keywords)
@@ -310,6 +316,10 @@ class AIController extends EventEmitter {
     if (updates.apiKey !== undefined) this.apiKey = updates.apiKey
     if (updates.model !== undefined) this.model = updates.model
     if (updates.skills !== undefined) this.skillPolicy = new Set(updates.skills)
+    if (updates.mcpEnabled !== undefined) {
+      this.mcpEnabled = updates.mcpEnabled
+      this.mcpServer?.setEnabled?.(updates.mcpEnabled)
+    }
     if (updates.mode !== undefined) this.paused = false
     this.decisionSequence++
     this._restartPolling()
@@ -367,7 +377,7 @@ class AIController extends EventEmitter {
     }
     this.nightShelterHandled = true
     this.nightShelterPending = false
-    this._clearPending()
+    this._clearPending('superseded')
     this._enqueue(async () => {
       try {
         this.say(rest.bedItem(this.bot) || rest.bedNear(this.bot, 12) ? '天黑了，我先找床休息一下' : '天黑了，我先回基地或挖个小掩体')
@@ -382,8 +392,10 @@ class AIController extends EventEmitter {
   }
 
   _remember (sender, message, position = 'chat') {
-    this.chat.push({ who: String(sender ?? ''), text: String(message ?? '').slice(0, 240), position, at: Date.now() })
+    const entry = { who: String(sender ?? ''), text: String(message ?? '').slice(0, 240), position, at: Date.now() }
+    this.chat.push(entry)
     if (this.chat.length > this.maxChat) this.chat.splice(0, this.chat.length - this.maxChat)
+    this.emit('chat', entry)
   }
 
   _isOwner (username) {
@@ -419,12 +431,13 @@ class AIController extends EventEmitter {
     }
     if (owner && this.pending && /^(好|可以|yes|y|确认|ok)$/i.test(command)) {
       const pending = this.pending.decision
-      this._clearPending()
-      this._enqueue(() => this.executeDecision(pending, { confirmed: true, actor: username })).catch(err => this._reportExecutionError(err))
+      this._clearPending('accepted')
+      const sequence = ++this.decisionSequence
+      this._enqueue(() => sequence === this.decisionSequence ? this.executeDecision(pending, { confirmed: true, actor: username }) : null).catch(err => this._reportExecutionError(err))
       return
     }
     if (owner && this.pending && /^(不|不要|no|n|取消|cancel)$/i.test(command)) {
-      this._clearPending()
+      this._clearPending('cancelled')
       this.say('已取消危险操作')
       this.emit('confirmation-cancelled')
       return
@@ -435,7 +448,8 @@ class AIController extends EventEmitter {
       this.consecutiveFailures = 0
       if (controllerCommand) {
         if (/^(stop|cancel)$/i.test(command)) {
-          this._clearPending()
+          this.decisionSequence++
+          this._clearPending('superseded')
           this.agent.cancelCurrentTask?.('主人要求停止')
           this.say('已停止当前任务')
           return
@@ -447,7 +461,7 @@ class AIController extends EventEmitter {
         this.say('斜杠命令不会执行，请使用支持的技能或面板设置')
         return
       }
-      this._clearPending()
+      this._clearPending('superseded')
       this.agent.cancelCurrentTask?.('主人发来新指令')
       this.decisionSequence++
       const rule = this.mode !== 'ai' ? this.matchKeyword(command) : null
@@ -473,11 +487,12 @@ class AIController extends EventEmitter {
     return this.keywords.find(rule => lower.includes(rule.match))?.command ?? null
   }
 
-  _clearPending () {
+  _clearPending (reason = 'cleared') {
     if (!this.pending) return
+    const { skill, args } = this.pending.decision
     clearTimeout(this.pending.timer)
     this.pending = null
-    this.emit('confirmation-cleared')
+    this.emit('confirmation-cleared', { skill, args, reason })
   }
 
   say (message) {
@@ -502,45 +517,56 @@ class AIController extends EventEmitter {
     return this._enqueue(() => this.decide(trigger, command, context))
   }
 
-  panelCommand (value) {
+  panelCommand (value, { taskId, onStart } = {}) {
     if (typeof value !== 'string' || !value.trim() || value.length > 240) throw new Error('panel command must be 1..240 characters')
     const command = value.trim()
+    const enqueueCommand = operation => {
+      const run = this._enqueue(async () => {
+        const previousTaskId = this.activeMcpTaskId
+        if (taskId) this.activeMcpTaskId = taskId
+        try {
+          if (onStart?.() === false) return { cancelled: true }
+          return await operation()
+        } finally {
+          this.activeMcpTaskId = previousTaskId
+        }
+      })
+      run.catch(err => this._reportExecutionError(err))
+      return run
+    }
     if (this.pending && /^(好|可以|yes|y|确认|ok)$/i.test(command)) {
       const pending = this.pending.decision
-      this._clearPending()
-      this._enqueue(() => this.executeDecision(pending, { confirmed: true, actor: this.owner, source: 'panel' }))
-        .catch(err => this._reportExecutionError(err))
-      return
+      this._clearPending('accepted')
+      const sequence = ++this.decisionSequence
+      return enqueueCommand(() => sequence === this.decisionSequence ? this.executeDecision(pending, { confirmed: true, actor: this.owner, source: 'panel' }) : null)
     }
     if (this.pending && /^(不|不要|no|n|取消|cancel)$/i.test(command)) {
-      this._clearPending()
+      this._clearPending('cancelled')
       this.say('已取消危险操作')
-      return
+      return { cancelled: true }
     }
     if (/^(stop|cancel)$/i.test(command)) {
-      this._clearPending()
+      this.decisionSequence++
+      this._clearPending('superseded')
       this.agent.cancelCurrentTask?.('面板要求停止')
       this.say('已停止当前任务')
-      return
+      return { stopped: true }
     }
     if (command.startsWith('/')) throw new Error('斜杠命令不会执行')
     this.lastCommand = command
     this.consecutiveFailures = 0
     if (/^ai\s+/i.test(command)) {
-      this.executeScript(command, { owner: true }).catch(err => this._reportExecutionError(err))
-      return
+      return enqueueCommand(() => this.executeScript(command, { owner: true }))
     }
-    this._clearPending()
+    this._clearPending('superseded')
     this.agent.cancelCurrentTask?.('面板发来新指令')
     this.decisionSequence++
     const rule = this.mode !== 'ai' ? this.matchKeyword(command) : null
     const explicit = /^(obtain|mine|build|goto|follow|fight|collect|deposit|sleep|chat|say)\b/i.test(command)
     if (this.mode === 'script' || (this.mode === 'hybrid' && (rule || explicit))) {
-      this._enqueue(() => this.executeScript(rule ? rule.replace(/\{player\}/g, this.owner ?? '') : command, { owner: true, source: 'panel' }))
-        .catch(err => this._reportExecutionError(err))
+      return enqueueCommand(() => this.executeScript(rule ? rule.replace(/\{player\}/g, this.owner ?? '') : command, { owner: true, source: 'panel' }))
     } else {
-      this.enqueueTrigger('owner-command', command, { actor: this.owner, source: 'panel' })
-        .catch(err => this._reportExecutionError(err))
+      return enqueueCommand(() => this.decide('owner-command', command, { actor: this.owner, source: 'panel' }))
     }
   }
 
@@ -568,8 +594,13 @@ class AIController extends EventEmitter {
     else if (verb === 'follow') decision = { action: 'skill', skill: 'follow', args: { player: parts[0] ?? player }, reason: '聊天指令' }
     else if (verb === 'fight') decision = { action: 'skill', skill: 'fight', args: { target: parts.join(' ') }, reason: '聊天指令' }
     else if (verb === 'collect') decision = { action: 'skill', skill: 'collect', args: {}, reason: '聊天指令' }
-    else if (verb === 'deposit') decision = { action: 'skill', skill: 'deposit', args: parts.length ? { items: parts } : {}, reason: '聊天指令' }
-    else if (verb === 'sleep') decision = { action: 'skill', skill: 'sleep', args: {}, reason: '聊天指令' }
+    else if (verb === 'deposit') {
+      if (parts[0]?.toLowerCase() === 'at') {
+        decision = { action: 'skill', skill: 'deposit', args: { position: { x: Number(parts[1]), y: Number(parts[2]), z: Number(parts[3]) }, ...(parts.length > 4 ? { items: parts.slice(4) } : {}) }, reason: '指定箱子坐标' }
+      } else {
+        decision = { action: 'skill', skill: 'deposit', args: parts.length ? { items: parts } : {}, reason: '聊天指令' }
+      }
+    } else if (verb === 'sleep') decision = { action: 'skill', skill: 'sleep', args: {}, reason: '聊天指令' }
     else {
       if (owner && this.mode === 'hybrid') return this.enqueueTrigger('owner-chat', command, { actor: this.owner })
       return this.say('可用指令：obtain、mine、build、goto、follow、fight、collect、deposit、sleep、stop、chat')
@@ -619,7 +650,7 @@ class AIController extends EventEmitter {
     try {
       const result = await this.executeDecision(decision, { actor: context.sender ?? this.owner, playerLimited: context.playerLimited, source: context.source })
       this.emit('decision', { trigger, command, decision, result })
-      if (seq !== this.decisionSequence && result?.pending) this._clearPending()
+      if (seq !== this.decisionSequence && result?.pending) this._clearPending('superseded')
       return result
     } catch (err) {
       if (err?.code === 'CANCELLED' || err?.code === 'ABORTED') return null
@@ -657,6 +688,20 @@ class AIController extends EventEmitter {
     return content
   }
 
+  async testModel () {
+    const snapshot = this.snapshot()
+    const raw = await this.askModel({
+      trigger: 'connection-test',
+      command: '这是一次连接测试。请只返回 action 为 wait 的合法 JSON 决策，不要执行任何游戏动作。',
+      snapshot
+    })
+    const decision = typeof raw === 'string' ? parseModelText(raw) : validateDecision(raw)
+    if (decision.action !== 'wait') throw new Error('模型连接成功，但测试回答未按要求返回 wait JSON')
+    const result = { ok: true, model: this.model || 'custom callback', action: decision.action }
+    this.emit('model-test', result)
+    return result
+  }
+
   isDangerous (decision) {
     const { skill, args } = decision
     if (decision.danger || decision.action === 'confirm') return true
@@ -670,7 +715,7 @@ class AIController extends EventEmitter {
         return compile(BLUEPRINTS[args.blueprint], args.origin).placements.length > 64
       } catch { return true }
     }
-    if (skill === 'deposit') return require('./skills/deposit').needsConfirmation(this.bot, args.items)
+    if (skill === 'deposit') return require('./skills/deposit').needsConfirmation(this.bot, args.items, args.position)
     if (skill === 'obtain') return this._isNonNaturalBlock(args.item)
     if (skill === 'mine') {
       const targets = args.all?.map(t => t.item) ?? args.blocks ?? [args.item ?? args.block]
@@ -701,7 +746,7 @@ class AIController extends EventEmitter {
     if (this.isDangerous(decision)) {
       if ((!this.owner || (actor && actor !== this.owner)) && source !== 'panel') throw new Error('该操作需要主人确认，但尚未设置主人')
       if (!confirmed) {
-        this._clearPending()
+        this._clearPending('superseded')
         this.pending = { decision, timer: setTimeout(() => { this.pending = null; this.say('确认超时，危险操作已取消'); this.emit('confirmation-expired') }, 60000) }
         this.say('要执行 ' + decision.skill + '，请回复“好”或“可以”确认')
         this.emit('confirmation-needed', { skill: decision.skill, args: decision.args, reason: decision.reason })
@@ -749,7 +794,11 @@ class AIController extends EventEmitter {
       systemPrompt: this.systemPrompt,
       model: this.model,
       baseUrl: this.baseUrl,
+      apiKeyConfigured: Boolean(this.apiKey),
       modelReady: Boolean(this.llm || (this.baseUrl && this.model)),
+      mcpEnabled: this.mcpServer?.enabled ?? this.mcpEnabled,
+      mcpAvailable: Boolean(this.mcpServer?.active),
+      mcpTransport: this.mcpServer?.transport ?? null,
       pending: this.pending ? { skill: this.pending.decision.skill, args: this.pending.decision.args } : null,
       busy: Boolean(this.currentTask)
     }
@@ -800,7 +849,7 @@ class AIController extends EventEmitter {
   }
 
   panelState () {
-    return { ...this.snapshot(), control: this.controlState() }
+    return { ...this.snapshot(), inventory: inventory.counts(this.bot), control: this.controlState() }
   }
 
   _isHostile (entity) {

@@ -41,22 +41,15 @@ The optional model uses an OpenAI-compatible **/chat/completions** endpoint. Set
 model name, and never displays or stores the API key. No provider is selected by default.
 
 The panel uses Node's built-in HTTP server and binds only to **127.0.0.1**. It shows position, health, hunger, inventory,
-players, recent chat, active skill progress, and recent agent events. It can send commands, pause or resume decisions,
-switch modes, adjust polling, edit the prompt, change enabled skills, and map literal keywords to a fixed skill command.
+players, nearby entities and blocks, recent chat, active skill progress, and recent agent events. It can send commands,
+pause or resume decisions, switch modes, adjust polling, edit the prompt, change enabled skills, and map literal keywords
+to a fixed skill command. The panel can start or stop loopback MCP HTTP and display its connection details locally.
 It does not reload or execute source code. Its browser requests are same-origin and carry a per-process token.
 
 ### MCP access
 
-The same controller can be exposed to an MCP client using MCP protocol version 2025-03-26 without adding a package. Construct an MCP server with the existing
-AIController and optional BEDBOO_MCP_TOKEN, then call startStdio in the same Node process as the running Agent. The MCP
-client must launch that process as a stdio MCP server. The optional HTTP transport uses startHttp with host
-127.0.0.1 and port 0. Copy the resulting mcp.url into a local MCP client configuration and provide the same
-BEDBOO_MCP_TOKEN as a bearer token. HTTP refuses non-loopback binds and requests without the token.
-
-MCP tools are bedboo_get_state, bedboo_get_events, bedboo_send_command, and bedboo_configure. Configuration is limited
-to the owner name, control mode, polling interval, prefix, player permission, keyword rules, prompt, and allowed skill
-list. A command goes through AIController.panelCommand, so slash commands are rejected and existing owner confirmation
-gates still apply. There are no shell, source-file, secret-reading, or raw packet tools.
+For Gemini CLI and other MCP clients, see [MCP control guide](MCP.md). It covers stdio startup, task tracking, runtime
+configuration, continuous decision modes, and confirmation boundaries.
 
 In-game commands from the configured owner include **ai mode script**, **ai mode hybrid**, **ai mode ai**, **ai poll 0**,
 **ai poll 30000**, **ai pause**, **ai resume**, **ai players off|chat|play**, and **stop**. A new owner instruction cancels
@@ -70,22 +63,6 @@ into the next model decision. Scripted collection follows drops after mining. Ex
 mobs and low hunger without model calls. At night in the Overworld, the controller pauses the current task and runs the
 rest skill. It uses a nearby bed, returns to the Agent's recorded base, or safely digs a three-block shelter and covers
 it when possible. It waits for day and climbs back out. Disconnecting alone does not reliably advance a BDS world clock.
-
-## Optional MCP bridge
-
-The package exports BedbooMcpServer and createMcpServer. This is an optional control bridge for an MCP-capable
-assistant. It exposes four bounded tools named bedboo_get_state, bedboo_get_events, bedboo_send_command, and
-bedboo_configure. It does not expose a shell, source files, arbitrary Bedrock packets, API keys, or slash commands.
-Dangerous actions still pass through AIController and wait for owner confirmation.
-
-The bridge supports newline-delimited JSON-RPC over stdio and authenticated JSON-RPC over loopback HTTP. In
-examples/ai-control.js set BEDBOO_MCP_STDIO=1 when an MCP host launches it as a stdio server. Set
-BEDBOO_MCP_HTTP=1 and a private BEDBOO_MCP_TOKEN to also run an HTTP endpoint. Alternatively, after creating and
-starting ai in another program, call createMcpServer(ai), then await mcp.startStdio() or
-await mcp.startHttp({ host: '127.0.0.1', port: 0 }).
-
-HTTP requires Authorization: Bearer token or X-Bedboo-MCP token. Keep that token in the MCP host's private
-configuration. The default HTTP bind address is loopback only.
 
 `Agent.create(opts)` options: `host`, `port`, `username` (default `Agent`), `bot` (use an existing spawned bot),
 `botOptions`, `safety` (`true` / options of src/safety.js / `false`), `autoEat`, `keepFed` (hunt for food between

@@ -9,17 +9,88 @@
  * JSON-RPC is supported over newline-delimited stdio and a loopback HTTP POST.
  */
 const http = require('node:http')
-const { randomBytes } = require('node:crypto')
+const { randomBytes, randomUUID } = require('node:crypto')
+const { SKILLS, validateDecision } = require('./ai')
 
 const PROTOCOL_VERSION = '2025-03-26'
 const MAX_EVENTS = 100
-const CONFIG_FIELDS = new Set(['owner', 'mode', 'pollMs', 'prefix', 'players', 'keywords', 'systemPrompt', 'skills'])
+const CONFIG_FIELDS = new Set(['mode', 'pollMs', 'prefix', 'players', 'keywords', 'systemPrompt', 'skills'])
+const POSITION_SCHEMA = {
+  type: 'object',
+  properties: {
+    x: { type: 'integer', minimum: -30000000, maximum: 30000000 },
+    y: { type: 'integer', minimum: -64, maximum: 320 },
+    z: { type: 'integer', minimum: -30000000, maximum: 30000000 }
+  },
+  required: ['x', 'y', 'z'],
+  additionalProperties: false
+}
+const ITEM_NAMES_SCHEMA = { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 80 } }
+const MINE_BASE = {
+  count: { type: 'integer', minimum: 1, maximum: 640 },
+  maxDistance: { type: 'integer', minimum: 1, maximum: 256 }
+}
+const SKILL_ARGUMENT_SCHEMAS = Object.freeze({
+  obtain: { type: 'object', properties: { item: { type: 'string', minLength: 1, maxLength: 80 }, count: { type: 'integer', minimum: 1, maximum: 640 } }, required: ['item'], additionalProperties: false },
+  mine: {
+    type: 'object',
+    properties: {
+      ...MINE_BASE,
+      item: { type: 'string', minLength: 1, maxLength: 80 },
+      block: { type: 'string', minLength: 1, maxLength: 80 },
+      blocks: ITEM_NAMES_SCHEMA,
+      all: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', properties: { item: { type: 'string', minLength: 1, maxLength: 80 }, count: { type: 'integer', minimum: 1, maximum: 640 } }, required: ['item'], additionalProperties: false } }
+    },
+    oneOf: [
+      { required: ['item'] },
+      { required: ['block'] },
+      { required: ['blocks'] },
+      { required: ['all'] }
+    ],
+    additionalProperties: false
+  },
+  build: { type: 'object', properties: { blueprint: { const: 'house5x5' }, origin: POSITION_SCHEMA, radius: { type: 'integer', minimum: 1, maximum: 128 }, repairMs: { type: 'integer', minimum: 1000, maximum: 600000 } }, required: ['blueprint'], additionalProperties: false },
+  follow: { type: 'object', properties: { player: { type: 'string', minLength: 1, maxLength: 32 }, range: { type: 'integer', minimum: 1, maximum: 8 } }, required: ['player'], additionalProperties: false },
+  goto: { type: 'object', properties: { x: { type: 'integer', minimum: -30000000, maximum: 30000000 }, y: { type: 'integer', minimum: -64, maximum: 320 }, z: { type: 'integer', minimum: -30000000, maximum: 30000000 }, range: { type: 'integer', minimum: 0, maximum: 16 } }, required: ['x', 'y', 'z'], additionalProperties: false },
+  fight: { type: 'object', properties: { target: { type: 'string', minLength: 1, maxLength: 64 }, count: { type: 'integer', minimum: 1, maximum: 8 }, radius: { type: 'integer', minimum: 1, maximum: 48 } }, required: ['target'], additionalProperties: false },
+  collect: { type: 'object', properties: { items: ITEM_NAMES_SCHEMA, radius: { type: 'integer', minimum: 1, maximum: 16 } }, additionalProperties: false },
+  deposit: { type: 'object', properties: { items: ITEM_NAMES_SCHEMA, position: POSITION_SCHEMA }, additionalProperties: false },
+  sleep: { type: 'object', properties: { shelter: { type: 'boolean' }, timeout: { type: 'integer', minimum: 30000, maximum: 900000 } }, additionalProperties: false },
+  stop: { type: 'object', properties: {}, additionalProperties: false }
+})
 
 const TOOLS = Object.freeze([
   {
     name: 'bedboo_get_state',
     description: '读取岁夏机器人当前状态、背包、周围环境、任务和控制模式。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'bedboo_run_skill',
+    description: '按技能白名单和参数 schema 直接启动一项机器人技能。长任务异步执行，使用 bedboo_get_task 查询。危险动作会等待游戏内主人或本机面板确认，MCP 调用本身不能确认。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        skill: { type: 'string', enum: ['obtain', 'mine', 'build', 'follow', 'goto', 'fight', 'collect', 'deposit', 'sleep', 'stop'] },
+        args: { type: 'object' }
+      },
+      required: ['skill', 'args'],
+      allOf: Object.entries(SKILL_ARGUMENT_SCHEMAS).map(([skill, schema]) => ({
+        if: { properties: { skill: { const: skill } }, required: ['skill'] },
+        then: { properties: { args: schema }, required: ['args'] }
+      })),
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'bedboo_get_task',
+    description: '按 taskId 查看最近 MCP 文字命令或结构化技能的执行状态、结果和错误。',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string', minLength: 1, maxLength: 64 } }, required: ['taskId'], additionalProperties: false }
+  },
+  {
+    name: 'bedboo_cancel_task',
+    description: '取消该 MCP taskId 对应的当前运行技能，或撤销该任务提出的待确认危险动作。',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string', minLength: 1, maxLength: 64 } }, required: ['taskId'], additionalProperties: false }
   },
   {
     name: 'bedboo_get_events',
@@ -46,14 +117,25 @@ const TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        owner: { type: ['string', 'null'], maxLength: 32 },
         mode: { type: 'string', enum: ['script', 'hybrid', 'ai'] },
-        pollMs: { type: 'integer', minimum: 0, maximum: 3600000 },
+        pollMs: { oneOf: [{ const: 0 }, { type: 'integer', minimum: 1000, maximum: 3600000 }] },
         prefix: { type: 'string', maxLength: 32 },
         players: { type: 'string', enum: ['off', 'chat', 'play'] },
-        keywords: { type: 'array', maxItems: 32 },
+        keywords: {
+          type: 'array',
+          maxItems: 32,
+          items: {
+            type: 'object',
+            properties: {
+              match: { type: 'string', minLength: 1, maxLength: 100 },
+              command: { type: 'string', minLength: 1, maxLength: 160 }
+            },
+            required: ['match', 'command'],
+            additionalProperties: false
+          }
+        },
         systemPrompt: { type: 'string', maxLength: 12000 },
-        skills: { type: 'array', maxItems: 10, items: { type: 'string' } }
+        skills: { type: 'array', maxItems: 10, items: { type: 'string', enum: [...SKILLS] } }
       },
       additionalProperties: false
     }
@@ -104,6 +186,19 @@ class BedbooMcpServer {
     this.httpServer = null
     this.port = null
     this.host = null
+    this.tasks = new Map()
+    this.enabled = controller.mcpEnabled !== false
+    controller.mcpServer = this
+    this._onControllerEvent = event => this._observeEvent(event)
+    controller.on?.('event', this._onControllerEvent)
+    this._onConfirmationNeeded = detail => this._markPending(detail)
+    controller.on?.('confirmation-needed', this._onConfirmationNeeded)
+    this._onConfirmationCleared = detail => this._markConfirmationCleared(detail)
+    controller.on?.('confirmation-cleared', this._onConfirmationCleared)
+    this._onConfirmationCancelled = () => this._cancelPendingTasks()
+    this._onConfirmationExpired = () => this._cancelPendingTasks()
+    controller.on?.('confirmation-cancelled', this._onConfirmationCancelled)
+    controller.on?.('confirmation-expired', this._onConfirmationExpired)
   }
 
   async dispatch (request) {
@@ -127,7 +222,7 @@ class BedbooMcpServer {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
         serverInfo: { name: 'bedboo-control', version: '0.0.0' },
-        instructions: '只使用 bedboo_* 工具控制机器人。危险动作由 AIController 负责确认。'
+        instructions: '使用 bedboo_* 工具读取状态、启动白名单技能和调整运行规则。任务通过 taskId 查询。危险动作只能由游戏内主人或本机控制面板确认，MCP 工具不能确认。'
       }
     }
     if (method === 'notifications/initialized') return {}
@@ -144,6 +239,7 @@ class BedbooMcpServer {
   async _callTool (name, args = {}) {
     if (!TOOLS.some(tool => tool.name === name)) return errorResult('unknown MCP tool ' + name)
     if (!object(args)) return errorResult('tool arguments must be an object')
+    if (!this.enabled && !['bedboo_get_state', 'bedboo_get_events'].includes(name)) return errorResult('MCP 控制已由本机面板暂停')
     if (name === 'bedboo_get_state') {
       if (Object.keys(args).length) return errorResult('bedboo_get_state takes no arguments')
       return result(this.controller.panelState())
@@ -154,11 +250,87 @@ class BedbooMcpServer {
       if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EVENTS) return errorResult('limit must be an integer from 1 to 100')
       return result({ events: (this.controller.events ?? []).slice(-limit) })
     }
+    if (name === 'bedboo_run_skill') {
+      if (Object.keys(args).some(key => !['skill', 'args'].includes(key)) || typeof args.skill !== 'string' || !object(args.args)) return errorResult('skill and args object are required')
+      if (!SKILLS.includes(args.skill)) return errorResult('skill is not in the allowed list')
+      try {
+        const decision = validateDecision({ action: 'skill', skill: args.skill, args: args.args, reason: 'MCP structured skill request', danger: false })
+        const task = this._createTask('skill', args.skill, decision.args)
+        const run = this.controller._enqueue(() => {
+          if (task.cancelRequested) return { cancelled: true }
+          if (this.controller.pending) throw new Error('已有危险操作等待主人确认，请先确认或取消')
+          this._updateTask(task.taskId, { status: 'running' })
+          this._launchingTaskId = task.taskId
+          try { return this.controller.executeDecision(decision, { source: 'mcp' }) } finally { this._launchingTaskId = null }
+        })
+        Promise.resolve(run)
+          .then(value => {
+            if (task.cancelRequested && value?.cancelled) this._updateTask(task.taskId, { status: 'cancelled' })
+            else if (value?.pending) this._updateTask(task.taskId, { status: 'pending_confirmation', result: value })
+            else this._updateTask(task.taskId, { status: 'succeeded', result: value })
+          })
+          .catch(error => this._updateTask(task.taskId, { status: 'failed', error: error.message }))
+        return result({ taskId: task.taskId, status: task.status })
+      } catch (error) {
+        return errorResult(error.message)
+      }
+    }
+    if (name === 'bedboo_get_task') {
+      if (Object.keys(args).some(key => key !== 'taskId') || typeof args.taskId !== 'string') return errorResult('taskId is required')
+      const task = this.tasks.get(args.taskId)
+      return task ? result(task) : errorResult('taskId not found')
+    }
+    if (name === 'bedboo_cancel_task') {
+      if (Object.keys(args).some(key => key !== 'taskId') || typeof args.taskId !== 'string') return errorResult('taskId is required')
+      const task = this.tasks.get(args.taskId)
+      if (!task) return errorResult('taskId not found')
+      if (task.status === 'pending_confirmation' && this.controller.pending && this.controller.pending.decision?.skill === task.confirmation?.skill && JSON.stringify(this.controller.pending.decision?.args) === JSON.stringify(task.confirmation?.args)) {
+        this.controller.panelCommand('cancel')
+        this._updateTask(task.taskId, { status: 'cancelled' })
+        return result({ taskId: task.taskId, cancelled: true })
+      }
+      if (task.status === 'running' && task.agentTask && this.controller.currentTask?.name === task.agentTask) {
+        const cancelled = this.controller.agent.cancelCurrentTask?.('MCP task cancelled') ?? false
+        if (cancelled) this._updateTask(task.taskId, { status: 'cancelling' })
+        return result({ taskId: task.taskId, cancelled: Boolean(cancelled), status: cancelled ? 'cancelling' : task.status })
+      }
+      if (task.status === 'running' && task.kind === 'command' && !task.agentTask) {
+        if (Number.isInteger(this.controller.decisionSequence)) this.controller.decisionSequence++
+        this.controller.agent.cancelCurrentTask?.('MCP command cancelled')
+        this._updateTask(task.taskId, { status: 'cancelled', finishedAt: Date.now() })
+        return result({ taskId: task.taskId, cancelled: true, status: 'cancelled' })
+      }
+      if (task.status === 'accepted') {
+        task.cancelRequested = true
+        this._updateTask(task.taskId, { status: 'cancelled', finishedAt: Date.now() })
+        return result({ taskId: task.taskId, cancelled: true, status: task.status })
+      }
+      return result({ taskId: task.taskId, cancelled: false, status: task.status })
+    }
     if (name === 'bedboo_send_command') {
       if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 240) return errorResult('text must be 1..240 characters')
+      if (/^(好|可以|yes|y|确认|ok)$/i.test(args.text.trim())) return errorResult('MCP 不能确认危险操作，请由主人在游戏聊天或本机面板确认')
       try {
-        this.controller.panelCommand(args.text)
-        return result({ accepted: true, text: args.text.trim() })
+        const task = this._createTask('command', 'command', { text: args.text.trim() })
+        const run = this.controller.panelCommand(args.text, {
+          taskId: task.taskId,
+          onStart: () => {
+            if (task.cancelRequested) return false
+            this._updateTask(task.taskId, { status: 'running', startedAt: Date.now() })
+            return true
+          }
+        })
+        Promise.resolve(run)
+          .then(value => {
+            const current = this.tasks.get(task.taskId)
+            if (!current || ['succeeded', 'failed', 'cancelled'].includes(current.status)) return
+            if (value?.cancelled) this._updateTask(task.taskId, { status: 'cancelled', result: value, finishedAt: Date.now() })
+            else if (value?.pending) this._updateTask(task.taskId, { status: 'pending_confirmation', result: value })
+            else if (value === null) this._updateTask(task.taskId, { status: 'failed', error: '指令没有产生可执行结果，请检查 AI 配置或指令', finishedAt: Date.now() })
+            else this._updateTask(task.taskId, { status: 'succeeded', result: value, finishedAt: Date.now() })
+          })
+          .catch(error => this._updateTask(task.taskId, { status: 'failed', error: error.message, finishedAt: Date.now() }))
+        return result({ accepted: true, taskId: task.taskId, status: task.status, text: args.text.trim() })
       } catch (error) {
         return errorResult(error.message)
       }
@@ -171,6 +343,66 @@ class BedbooMcpServer {
       return result({ configured: true, control: this.controller.controlState?.() ?? this.controller.panelState().control })
     } catch (error) {
       return errorResult(error.message)
+    }
+  }
+
+  _createTask (kind, skill, args) {
+    const task = { taskId: randomUUID(), kind, skill, args: structuredClone(args), status: 'accepted', createdAt: Date.now(), updatedAt: Date.now() }
+    this.tasks.set(task.taskId, task)
+    while (this.tasks.size > MAX_EVENTS) this.tasks.delete(this.tasks.keys().next().value)
+    return task
+  }
+
+  _updateTask (taskId, patch) {
+    const task = this.tasks.get(taskId)
+    if (!task) return
+    Object.assign(task, patch, { updatedAt: Date.now() })
+  }
+
+  _observeEvent (event) {
+    if (event?.type === 'task-start') {
+      const expectedAgentSkills = {
+        goto: ['navigate'],
+        sleep: ['rest'],
+        fight: ['combat', 'player-combat']
+      }
+      const launched = this.tasks.get(this._launchingTaskId ?? this.controller.activeMcpTaskId)
+      const task = launched?.status === 'running'
+        ? launched
+        : [...this.tasks.values()].find(item => ['pending_confirmation', 'confirming'].includes(item.status) && (expectedAgentSkills[item.confirmation?.skill] ?? [item.confirmation?.skill]).includes(event.skill) && !item.agentTask)
+      if (task) this._updateTask(task.taskId, { status: 'running', agentTask: event.task, startedAt: Date.now() })
+      return
+    }
+    if (event?.type === 'task-end') {
+      const task = [...this.tasks.values()].find(item => ['running', 'cancelling'].includes(item.status) && item.agentTask === event.task)
+      if (task) this._updateTask(task.taskId, { status: task.status === 'cancelling' ? 'cancelled' : event.ok ? 'succeeded' : 'failed', ...(event.ok ? {} : { error: event.error ?? 'task failed' }), finishedAt: Date.now() })
+    }
+  }
+
+  _markPending (detail) {
+    const focused = this.tasks.get(this._launchingTaskId ?? this.controller.activeMcpTaskId)
+    const task = focused && ['accepted', 'running'].includes(focused.status)
+      ? focused
+      : null
+    if (task) this._updateTask(task.taskId, { status: 'pending_confirmation', confirmation: { skill: detail.skill, args: detail.args } })
+  }
+
+  _cancelPendingTasks () {
+    for (const task of this.tasks.values()) if (task.status === 'pending_confirmation') this._updateTask(task.taskId, { status: 'cancelled', finishedAt: Date.now() })
+  }
+
+  _markConfirmationCleared ({ skill, args, reason } = {}) {
+    for (const task of this.tasks.values()) {
+      if (task.status !== 'pending_confirmation' || task.confirmation?.skill !== skill || JSON.stringify(task.confirmation?.args) !== JSON.stringify(args)) continue
+      if (reason !== 'accepted') {
+        this._updateTask(task.taskId, { status: 'cancelled', finishedAt: Date.now() })
+        continue
+      }
+      this._updateTask(task.taskId, { status: 'confirming' })
+      setImmediate(() => {
+        const current = this.tasks.get(task.taskId)
+        if (current?.status === 'confirming') this._updateTask(task.taskId, { status: 'failed', error: '主人已确认，但技能未能启动', finishedAt: Date.now() })
+      })
     }
   }
 
@@ -232,6 +464,34 @@ class BedbooMcpServer {
     const server = this.httpServer
     this.httpServer = null
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  }
+
+  async close () {
+    await this.stopStdio()
+    await this.stopHttp()
+    this.controller.off?.('event', this._onControllerEvent)
+    this.controller.off?.('confirmation-needed', this._onConfirmationNeeded)
+    this.controller.off?.('confirmation-cleared', this._onConfirmationCleared)
+    this.controller.off?.('confirmation-cancelled', this._onConfirmationCancelled)
+    this.controller.off?.('confirmation-expired', this._onConfirmationExpired)
+    if (this.controller.mcpServer === this) this.controller.mcpServer = null
+  }
+
+  setEnabled (enabled) {
+    if (typeof enabled !== 'boolean') throw new Error('MCP enabled must be boolean')
+    this.enabled = enabled
+    return this
+  }
+
+  get active () {
+    return Boolean(this._stdioCleanup || this.httpServer?.listening)
+  }
+
+  get transport () {
+    if (this._stdioCleanup && this.httpServer?.listening) return 'stdio+http'
+    if (this._stdioCleanup) return 'stdio'
+    if (this.httpServer?.listening) return 'http'
+    return null
   }
 
   get url () {

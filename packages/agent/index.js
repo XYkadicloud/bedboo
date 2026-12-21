@@ -13,7 +13,6 @@ module.exports = {
   ...require('./src/ai'),
   ...require('./src/control-panel'),
   ...require('./src/mcp'),
-  ...require('./src/mcp'),
   food: require('./src/food'),
   planner: require('./src/planner'),
   blueprint: require('./src/blueprint'),

@@ -9,6 +9,9 @@ let sending = false
 let configTimer = null
 let lastEventsKey = ''
 let lastChatKey = ''
+let inventorySnapshot = {}
+let eventSnapshot = []
+let mcpConnectionLoaded = false
 const dirty = new Set()
 
 function escapeText (value) { return String(value ?? '') }
@@ -72,10 +75,21 @@ function renderState (data) {
     unit.className = Number.isFinite(hunger) && index < Math.ceil(hunger / 2) ? 'filled' : ''
     return unit
   }))
+  const oxygen = [self.oxygen, self.air, self.airSupply].find(value => Number.isFinite(Number(value)))
+  const oxygenMax = [self.oxygenMax, self.airMax, self.maxAir].find(value => Number.isFinite(Number(value)) && Number(value) > 0)
+  $('#oxygen').textContent = oxygen === undefined ? '未提供' : number(Number(oxygen), Number.isInteger(Number(oxygen)) ? 0 : 1)
+  $('#oxygen-unit').textContent = oxygen === undefined ? '' : oxygenMax === undefined ? '原值' : `/ ${number(Number(oxygenMax))}`
+  $('#oxygen-caption').textContent = oxygen === undefined ? '状态接口未提供氧气值' : oxygenMax === undefined ? '接口未提供最大值，未计算百分比' : '当前氧气余量'
+  $('#oxygen-meter').style.width = oxygen === undefined || oxygenMax === undefined ? '0%' : `${Math.max(0, Math.min(100, Number(oxygen) / Number(oxygenMax) * 100))}%`
+  $('#oxygen-meter').classList.toggle('low', oxygen !== undefined && oxygenMax !== undefined && Number(oxygen) / Number(oxygenMax) < 0.3)
+  const armor = Array.isArray(self.armor) ? self.armor : null
+  $('#armor-summary').textContent = armor === null ? '未提供装备数据' : `${armor.length} / 4 件装备`
+  $('#armor-items').textContent = armor === null ? '等待装备信息' : armor.length ? armor.map(shortName).join(' · ') : '当前没有穿戴护甲'
   $('#level').textContent = Number.isFinite(Number(self.level)) ? number(self.level) : '—'
   $('#held').textContent = shortName(self.held || '空手')
   $('#held-side').textContent = shortName(self.held || '空手')
   $('#server-version').textContent = self.version || (self.connected === false ? '连接已断开' : 'BEDROCK · LOCAL')
+  renderWorldTime(data.time || {})
   $('#connection-text').textContent = control.paused ? 'AI 决策已暂停' : control.busy ? '正在执行任务' : '机器人已连接'
   $('#connection-dot').classList.toggle('offline', self.connected === false)
   renderMode(control)
@@ -83,24 +97,119 @@ function renderState (data) {
   $('#hero-task').textContent = task ? `正在执行 · ${task.skill || task.name || '任务'}` : '待命 · 等待新指令'
   $('#task-name').textContent = task ? shortName(task.skill || task.name) : '待命中'
   $('#task-detail').textContent = task ? JSON.stringify(task.args || {}) : '暂无执行中的任务'
-  const progress = Number(task?.progress)
-  $('#task-progress').style.width = Number.isFinite(progress) ? `${Math.max(0, Math.min(100, progress))}%` : task ? '38%' : '0%'
+  const progressEvent = task?.progress && typeof task.progress === 'object' ? task.progress : null
+  const progressType = progressEvent?.type || (task ? '执行中' : '')
+  const progressParts = [eventNames[progressType] || progressType]
+  const progressItem = progressEvent?.item || progressEvent?.block || progressEvent?.msg || progressEvent?.error
+  if (progressItem) progressParts.push(String(progressItem))
+  if (progressEvent?.count != null) progressParts.push(`×${progressEvent.count}`)
+  if (progressEvent?.at && Number.isFinite(progressEvent.at.x) && Number.isFinite(progressEvent.at.y) && Number.isFinite(progressEvent.at.z)) {
+    progressParts.push(`${progressEvent.at.x}, ${progressEvent.at.y}, ${progressEvent.at.z}`)
+  }
+  $('#task-live-progress').textContent = task ? progressParts.filter(Boolean).join(' · ') : '等待任务'
+  renderTaskSteps(task, progressEvent)
+  const numericProgress = Number(task?.progressPercent)
+  const progressBar = $('#task-progress')
+  progressBar.style.width = Number.isFinite(numericProgress) ? `${Math.max(0, Math.min(100, numericProgress))}%` : task ? '34%' : '0%'
+  progressBar.classList.toggle('indeterminate', Boolean(task) && !Number.isFinite(numericProgress))
   $('#pending-note').textContent = control.pending ? `待确认：${control.pending.skill}${control.pending.args ? ' · ' + JSON.stringify(control.pending.args) : ''}` : '安全操作会先等待主人确认'
   const pauseButton = $('#pause-button')
   const pauseIcon = document.createElement('span')
   pauseIcon.textContent = control.paused ? '▶' : 'Ⅱ'
   pauseButton.replaceChildren(pauseIcon, document.createTextNode(control.paused ? '恢复决策' : '暂停决策'))
-  renderInventory(data.inventory || {}, self.held)
+  inventorySnapshot = data.inventory || {}
+  renderInventory(inventorySnapshot, self.held)
   renderNutrition(data.nutrition || {})
+  renderEnvironment(data.surroundings || {})
   renderPlayers(data.players || [], control.players || 'off')
   renderChat(data.chat || [])
   renderEvents(data.events || [])
   renderControls(control)
 }
 
+function renderWorldTime (time) {
+  const ticks = Number(time.timeOfDay)
+  if (!Number.isFinite(ticks)) $('#game-time').textContent = '未提供'
+  else {
+    const clockTicks = ((ticks % 24000) + 24000) % 24000
+    const minuteOfDay = Math.floor(((clockTicks + 6000) % 24000) / 1000 * 60)
+    $('#game-time').textContent = `${String(Math.floor(minuteOfDay / 60)).padStart(2, '0')}:${String(minuteOfDay % 60).padStart(2, '0')}`
+  }
+  const raining = time.raining
+  $('#weather').textContent = raining === true ? '降雨中' : raining === false ? '晴朗' : '天气未知'
+  $('#weather-dot').classList.toggle('raining', raining === true)
+}
+
+function renderTaskSteps (task, progressEvent) {
+  const host = $('#task-steps')
+  if (!host) return
+  host.replaceChildren()
+  const steps = [
+    { id: 'accepted', label: '接收' },
+    { id: 'running', label: '执行' },
+    { id: 'reported', label: '回报' }
+  ]
+  const current = task ? (progressEvent ? 1 : 0) : -1
+  for (const [index, step] of steps.entries()) {
+    const node = document.createElement('span')
+    node.className = 'task-step'
+    if (task && index < current) node.classList.add('done')
+    if (task && index === current) node.classList.add('active')
+    if (!task && index === steps.length - 1) node.classList.add('last')
+    node.textContent = !task && index === steps.length - 1 ? '待命' : step.label
+    host.append(node)
+  }
+}
+
+function renderEnvironment (surroundings) {
+  const host = $('#environment-list')
+  const entities = Array.isArray(surroundings.entities) ? surroundings.entities : []
+  const blocks = Array.isArray(surroundings.blocks) ? surroundings.blocks : []
+  const rows = [
+    ...entities.map(entity => ({ kind: 'entity', name: entity.type || entity.name || '未知实体', distance: entity.distance, position: entity.position, hostile: entity.hostile === true })),
+    ...blocks.map(block => ({ kind: 'block', name: block.type || block.name || '未知方块', distance: block.distance, position: block.position, hostile: false }))
+  ].sort((a, b) => Number(a.distance ?? Infinity) - Number(b.distance ?? Infinity))
+  $('#environment-count').textContent = `${entities.length} 个实体 · ${blocks.length} 个方块`
+  host.replaceChildren()
+  if (!rows.length) {
+    const empty = document.createElement('div')
+    empty.className = 'empty-state'
+    empty.textContent = '当前没有可显示的附近信息'
+    host.append(empty)
+    return
+  }
+  for (const item of rows) {
+    const row = document.createElement('div')
+    row.className = `environment-entry ${item.kind === 'entity' ? 'entity-entry' : 'block-entry'}${item.hostile ? ' hostile' : ''}`
+    const icon = document.createElement('span')
+    icon.className = 'environment-icon'
+    icon.textContent = item.hostile ? '!' : item.kind === 'entity' ? '◉' : '▧'
+    const content = document.createElement('div')
+    content.className = 'environment-content'
+    const title = document.createElement('b')
+    title.textContent = item.name
+    const meta = document.createElement('span')
+    const distanceText = Number.isFinite(Number(item.distance)) ? `${number(Number(item.distance), 1)} 格` : '距离未知'
+    const position = item.position
+    const positionText = position && ['x', 'y', 'z'].every(key => Number.isFinite(Number(position[key]))) ? `${Math.round(position.x)}, ${Math.round(position.y)}, ${Math.round(position.z)}` : ''
+    meta.textContent = [item.hostile ? '危险敌对生物' : item.kind === 'entity' ? '实体' : '方块', distanceText, positionText].filter(Boolean).join(' · ')
+    content.append(title, meta)
+    const distance = document.createElement('span')
+    distance.className = 'environment-distance'
+    distance.textContent = distanceText
+    row.append(icon, content, distance)
+    host.append(row)
+  }
+}
+
 function renderInventory (inventory, held) {
-  const entries = Object.entries(inventory).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 36)
-  $('#inventory-total').textContent = `${entries.length} 种`
+  const query = $('#inventory-search')?.value.trim().toLocaleLowerCase() || ''
+  const sort = $('#inventory-sort')?.value || 'count-desc'
+  const allEntries = Object.entries(inventory)
+  const entries = allEntries.filter(([name]) => `${name} ${shortName(name)}`.toLocaleLowerCase().includes(query))
+  entries.sort((a, b) => sort === 'name-asc' ? a[0].localeCompare(b[0]) : sort === 'count-asc' ? Number(a[1]) - Number(b[1]) : Number(b[1]) - Number(a[1]))
+  $('#inventory-total').textContent = `${entries.length} / ${allEntries.length} 种`
+  $('#inventory-limit').textContent = `当前背包共 ${allEntries.length} 种物品，数量已按物品合并`
   const list = $('#inventory-list')
   list.replaceChildren()
   if (!entries.length) {
@@ -122,7 +231,21 @@ function renderInventory (inventory, held) {
     title.title = String(name)
     const amount = document.createElement('b')
     amount.textContent = `×${count}`
-    row.append(icon, title, amount)
+    const full = document.createElement('span')
+    full.className = 'item-detail'
+    full.textContent = `${name} · 数量 ${count}${name === held ? ' · 主手持有' : ''}`
+    full.hidden = true
+    row.append(icon, title, amount, full)
+    row.tabIndex = 0
+    row.setAttribute('role', 'button')
+    row.setAttribute('aria-expanded', 'false')
+    const toggle = () => {
+      full.hidden = !full.hidden
+      row.classList.toggle('expanded', !full.hidden)
+      row.setAttribute('aria-expanded', String(!full.hidden))
+    }
+    row.addEventListener('click', toggle)
+    row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle() } })
     if (name === held) row.classList.add('equipped')
     list.append(row)
   }
@@ -220,9 +343,28 @@ function renderChat (messages) {
 }
 
 function renderEvents (events) {
-  const recent = events.slice(-14)
-  const key = JSON.stringify(recent)
+  eventSnapshot = events.slice(-100)
   $('#event-count').textContent = `${events.length} 条`
+  renderFilteredEvents()
+}
+
+function eventCategory (type) {
+  if (['hurt', 'death', 'respawned', 'recover', 'recovered', 'stuck', 'unstuck', 'unstuck-done'].includes(type)) return 'danger'
+  if (String(type).startsWith('task-') || ['mine', 'craft', 'smelt', 'place', 'pickup', 'obtained', 'tossed', 'maintain'].includes(type)) return 'task'
+  if (['decision-error', 'task-error', 'confirmation-needed', 'kicked', 'safety'].includes(type)) return 'error'
+  return 'other'
+}
+
+function renderFilteredEvents () {
+  const filter = $('#event-filter')?.value || 'all'
+  const query = $('#event-search')?.value.trim().toLocaleLowerCase() || ''
+  const recent = eventSnapshot.filter(event => {
+    const category = eventCategory(event.type)
+    const matchesCategory = filter === 'all' || category === filter || (filter === 'error' && category === 'danger')
+    const matchesText = !query || JSON.stringify(event).toLocaleLowerCase().includes(query)
+    return matchesCategory && matchesText
+  }).slice(-50).reverse()
+  const key = JSON.stringify({ recent, filter, query })
   if (key === lastEventsKey) return
   lastEventsKey = key
   const host = $('#event-list')
@@ -234,9 +376,11 @@ function renderEvents (events) {
     host.append(empty)
     return
   }
-  for (const event of recent.toReversed()) {
-    const row = document.createElement('div')
-    row.className = 'event-row'
+  for (const event of recent) {
+    const row = document.createElement('details')
+    row.className = `event-details event-${String(event.type || 'log').replace(/[^a-z0-9-]/gi, '')}`
+    const summary = document.createElement('summary')
+    summary.className = 'event-row'
     const icon = document.createElement('span')
     icon.className = `event-marker event-${String(event.type || 'log').replace(/[^a-z0-9-]/gi, '')}`
     icon.textContent = ({ mine: '▰', craft: '✧', hurt: '!', death: '×', 'task-error': '!', 'task-end': '✓', safety: '◈' })[event.type] || '·'
@@ -250,7 +394,11 @@ function renderEvents (events) {
     body.append(title, details)
     const time = document.createElement('time')
     time.textContent = clock(event.t != null && state?.startedAt ? Number(state.startedAt) + Number(event.t) : event.at || Date.now())
-    row.append(icon, body, time)
+    summary.append(icon, body, time)
+    const raw = document.createElement('pre')
+    raw.className = 'event-json'
+    raw.textContent = JSON.stringify(event, null, 2)
+    row.append(summary, raw)
     host.append(row)
   }
 }
@@ -270,12 +418,27 @@ function renderControls (control) {
   setInputValue('keyword-rules', JSON.stringify(control.keywords || [], null, 2), 'keywords')
   setInputValue('system-prompt', control.systemPrompt || '', 'systemPrompt')
   for (const checkbox of $$('[data-skill]')) if (!dirty.has('skills')) checkbox.checked = (control.skills || SKILLS).includes(checkbox.dataset.skill)
+  const mcp = $('#mcp-enabled')
+  if (mcp) {
+    if (!dirty.has('mcpEnabled')) mcp.checked = control.mcpEnabled === true
+    mcp.disabled = false
+    $('#mcp-status').textContent = control.mcpAvailable ? `已启动 · ${control.mcpTransport || 'MCP'}` : '传输关闭'
+    mcp.closest('.mcp-toggle')?.classList.remove('unavailable')
+    const transport = $('#mcp-transport')
+    if (transport) {
+      transport.disabled = control.mcpTransport === 'stdio'
+      transport.textContent = control.mcpTransport === 'stdio' ? 'MCP stdio 已启动' : control.mcpAvailable ? '停止 MCP HTTP' : '启动 MCP HTTP'
+    }
+    if (!mcpConnectionLoaded) refreshMcpConnection().catch(() => {})
+  }
   const model = $('#model-status')
   model.replaceChildren()
   const led = document.createElement('span')
   led.className = `status-led ${control.modelReady ? 'ready' : 'not-ready'}`
   const text = document.createElement('span')
-  text.textContent = control.modelReady ? `AI 已配置 · ${control.model || '模型已就绪'}` : '尚未配置 AI 接口，脚本模式可正常使用'
+  text.textContent = control.modelReady
+    ? `AI 已配置 · ${control.model || '模型已就绪'}${control.apiKeyConfigured ? ' · 密钥已设置' : ' · 未设置密钥'}`
+    : '尚未配置 AI 接口，脚本模式可正常使用'
   model.append(led, text)
   $('#unsaved-dot').hidden = dirty.size === 0
 }
@@ -294,6 +457,37 @@ async function poll () {
   }
 }
 
+async function refreshMcpConnection () {
+  const details = $('#mcp-connection')
+  if (!details) return
+  const status = await api('/mcp', { action: 'status' })
+  mcpConnectionLoaded = true
+  const visible = status.running && typeof status.token === 'string'
+  details.hidden = !visible
+  $('#mcp-url').textContent = visible ? status.url : ''
+  $('#mcp-token').textContent = visible ? status.token : ''
+}
+
+$('#mcp-transport').addEventListener('click', async () => {
+  const button = $('#mcp-transport')
+  button.disabled = true
+  try {
+    const started = !String(state?.control?.mcpTransport || '').split('+').includes('http')
+    await api('/mcp', { action: started ? 'start-http' : 'stop-http' })
+    mcpConnectionLoaded = false
+    await poll()
+    await refreshMcpConnection()
+    notify(started ? 'MCP HTTP 已启动，仅监听本机' : 'MCP HTTP 已停止')
+  } catch (error) { notify(`MCP 设置失败：${error.message}`, 'error') } finally { button.disabled = false }
+})
+$('#mcp-copy').addEventListener('click', async () => {
+  const text = `${$('#mcp-url').textContent}\nBearer ${$('#mcp-token').textContent}`
+  try {
+    await navigator.clipboard.writeText(text)
+    notify('MCP 地址和令牌已复制')
+  } catch { notify('无法访问剪贴板，请手动复制', 'error') }
+})
+
 async function sendCommand (text) {
   if (!text.trim() || sending) return
   sending = true
@@ -304,14 +498,14 @@ async function sendCommand (text) {
   } catch (error) { notify(`发送失败：${error.message}`, 'error') } finally { sending = false }
 }
 
-function collectConfig () {
+function collectConfig ({ includeApiKey = false } = {}) {
   const rawPoll = Number($('#poll-ms').value)
   if (!Number.isInteger(rawPoll) || rawPoll < 0 || rawPoll > 3600000 || (rawPoll > 0 && rawPoll < 1000)) throw new Error('轮询间隔须为 0 或 1000 到 3600000 毫秒')
   let keywords
   try { keywords = JSON.parse($('#keyword-rules').value || '[]') } catch { throw new Error('关键词规则必须是有效 JSON') }
   if (!Array.isArray(keywords)) throw new Error('关键词规则必须是数组')
   for (const rule of keywords) if (!rule || typeof rule.match !== 'string' || typeof rule.command !== 'string') throw new Error('每条关键词规则需要 match 和 command 字段')
-  return {
+  const config = {
     owner: $('#owner-name').value.trim(),
     mode: $('input[name="mode"]:checked')?.value || 'script',
     pollMs: rawPoll,
@@ -321,20 +515,40 @@ function collectConfig () {
     players: $('#player-mode').value,
     keywords,
     systemPrompt: $('#system-prompt').value,
-    skills: $$('[data-skill]:checked').map(input => input.dataset.skill)
+    skills: $$('[data-skill]:checked').map(input => input.dataset.skill),
+    mcpEnabled: $('#mcp-enabled')?.checked === true
   }
+  const apiKey = $('#api-key').value
+  if (includeApiKey && apiKey) config.apiKey = apiKey
+  return config
 }
 
-async function saveConfig () {
+async function saveConfig ({ includeApiKey = false } = {}) {
   try {
-    const config = collectConfig()
+    const config = collectConfig({ includeApiKey })
     const button = $('#save-config')
     button.disabled = true
     await api('/config', config)
-    dirty.clear()
+    if (includeApiKey) $('#api-key').value = ''
+    dirty.delete('mode')
+    dirty.delete('pollMs')
+    dirty.delete('prefix')
+    dirty.delete('baseUrl')
+    dirty.delete('model')
+    dirty.delete('players')
+    dirty.delete('keywords')
+    dirty.delete('systemPrompt')
+    dirty.delete('skills')
+    dirty.delete('mcpEnabled')
+    if (includeApiKey) dirty.delete('apiKey')
+    $('#unsaved-dot').hidden = dirty.size === 0
     notify('设置已即时应用')
     await poll()
-  } catch (error) { notify(`设置未能应用：${error.message}`, 'error') } finally { $('#save-config').disabled = false }
+    return true
+  } catch (error) {
+    notify(`设置未能应用：${error.message}`, 'error')
+    return false
+  } finally { $('#save-config').disabled = false }
 }
 
 function changed (key) {
@@ -361,7 +575,23 @@ $('#chat-form').addEventListener('submit', event => {
   sendCommand(`chat ${value}`)
 })
 $('#refresh-button').addEventListener('click', poll)
-$('#save-config').addEventListener('click', saveConfig)
+$('#save-config').addEventListener('click', () => saveConfig({ includeApiKey: true }))
+$('#test-ai').addEventListener('click', async () => {
+  const button = $('#test-ai')
+  const result = $('#test-ai-result')
+  button.disabled = true
+  result.textContent = '正在发送一次 AI 测试请求…这可能产生一次模型 API 用量。'
+  result.classList.remove('error', 'success')
+  try {
+    if (!await saveConfig({ includeApiKey: true })) throw new Error('设置未能应用，测试请求没有发送')
+    const data = await api('/test-ai', {})
+    result.textContent = `测试通过 · ${data.model || '模型'} · 返回 action=${data.action || '未知'}`
+    result.classList.add('success')
+  } catch (error) {
+    result.textContent = `测试失败 · ${error.message}`
+    result.classList.add('error')
+  } finally { button.disabled = false }
+})
 $('#pause-button').addEventListener('click', () => sendCommand(state?.control?.paused ? 'ai resume' : 'ai pause'))
 $('#follow-button').addEventListener('click', () => {
   const player = $('#player-select').value
@@ -376,6 +606,14 @@ for (const input of $$('[data-config]')) {
   input.addEventListener('change', () => changed(input.dataset.config))
 }
 $$('[data-skill]').forEach(input => input.addEventListener('change', () => changed('skills')))
+$('#inventory-search').addEventListener('input', () => renderInventory(inventorySnapshot, state?.self?.held))
+$('#inventory-sort').addEventListener('change', () => renderInventory(inventorySnapshot, state?.self?.held))
+$('#event-search').addEventListener('input', renderFilteredEvents)
+$('#event-filter').addEventListener('change', renderFilteredEvents)
+$('#api-key').addEventListener('input', () => {
+  dirty.add('apiKey')
+  $('#unsaved-dot').hidden = false
+})
 $('#poll-ms').addEventListener('blur', () => { dirty.delete('pollMs'); poll() })
 window.addEventListener('focus', poll)
 poll()
