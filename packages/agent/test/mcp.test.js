@@ -141,6 +141,41 @@ describe('MCP control bridge', () => {
     await server.close()
   })
 
+  it('keeps a cancelled running task cancelled after its execution promise rejects', async () => {
+    const controller = fakeController()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    let cancelRun
+    controller.executeDecision = decision => {
+      const agentTask = decision.skill
+      controller.currentTask = { name: agentTask }
+      controller.emit('event', { type: 'task-start', task: agentTask, skill: agentTask, args: decision.args })
+      return new Promise((resolve, reject) => {
+        cancelRun = () => {
+          controller.currentTask = null
+          controller.emit('event', { type: 'task-end', task: agentTask, ok: false, error: 'cancelled' })
+          reject(Object.assign(new Error('cancelled'), { code: 'CANCELLED' }))
+        }
+      })
+    }
+    controller.agent.cancelCurrentTask = () => {
+      if (!cancelRun) return false
+      const cancel = cancelRun
+      cancelRun = null
+      cancel()
+      return true
+    }
+
+    const started = await call(server, 1, 'bedboo_run_skill', { skill: 'collect', args: {} })
+    const taskId = started.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'running')
+    const cancelled = await call(server, 2, 'bedboo_cancel_task', { taskId })
+    assert.equal(cancelled.result.structuredContent.cancelled, true)
+    await until(() => server.tasks.get(taskId)?.status === 'cancelled')
+    const task = await call(server, 3, 'bedboo_get_task', { taskId })
+    assert.equal(task.result.structuredContent.status, 'cancelled')
+    await server.close()
+  })
+
   it('serializes skill calls and rejects a later dangerous action while confirmation is pending', async () => {
     const controller = fakeController()
     controller.gated = true
@@ -242,6 +277,20 @@ describe('MCP control bridge', () => {
     await server.stopStdio()
     input.destroy()
     output.destroy()
+    await server.close()
+  })
+
+  it('stores controller-mode commands as serializable results', async () => {
+    const controller = fakeController()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    controller.commandResult = controller
+    const command = await call(server, 1, 'bedboo_send_command', { text: 'ai mode script' })
+    const taskId = command.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'succeeded')
+    const task = await call(server, 2, 'bedboo_get_task', { taskId })
+    assert.equal(task.result.structuredContent.status, 'succeeded')
+    assert.equal(task.result.structuredContent.result.action, 'controller_updated')
+    assert.deepEqual(task.result.structuredContent.result.control, { mode: 'script', pollMs: 0 })
     await server.close()
   })
 

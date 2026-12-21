@@ -265,11 +265,13 @@ class BedbooMcpServer {
         })
         Promise.resolve(run)
           .then(value => {
+            const current = this.tasks.get(task.taskId)
+            if (!current || ['cancelled', 'failed'].includes(current.status)) return
             if (task.cancelRequested && value?.cancelled) this._updateTask(task.taskId, { status: 'cancelled' })
             else if (value?.pending) this._updateTask(task.taskId, { status: 'pending_confirmation', result: value })
             else this._updateTask(task.taskId, { status: 'succeeded', result: value })
           })
-          .catch(error => this._updateTask(task.taskId, { status: 'failed', error: error.message }))
+          .catch(error => this._finishFailedTask(task.taskId, error))
         return result({ taskId: task.taskId, status: task.status })
       } catch (error) {
         return errorResult(error.message)
@@ -290,8 +292,13 @@ class BedbooMcpServer {
         return result({ taskId: task.taskId, cancelled: true })
       }
       if (task.status === 'running' && task.agentTask && this.controller.currentTask?.name === task.agentTask) {
-        const cancelled = this.controller.agent.cancelCurrentTask?.('MCP task cancelled') ?? false
-        if (cancelled) this._updateTask(task.taskId, { status: 'cancelling' })
+        this._updateTask(task.taskId, { status: 'cancelling' })
+        let cancelled = false
+        try { cancelled = this.controller.agent.cancelCurrentTask?.('MCP task cancelled') ?? false } catch (error) {
+          this._updateTask(task.taskId, { status: 'running', cancelError: error.message })
+          return errorResult(error.message)
+        }
+        if (!cancelled && this.tasks.get(task.taskId)?.status === 'cancelling') this._updateTask(task.taskId, { status: 'running' })
         return result({ taskId: task.taskId, cancelled: Boolean(cancelled), status: cancelled ? 'cancelling' : task.status })
       }
       if (task.status === 'running' && task.kind === 'command' && !task.agentTask) {
@@ -327,9 +334,9 @@ class BedbooMcpServer {
             if (value?.cancelled) this._updateTask(task.taskId, { status: 'cancelled', result: value, finishedAt: Date.now() })
             else if (value?.pending) this._updateTask(task.taskId, { status: 'pending_confirmation', result: value })
             else if (value === null) this._updateTask(task.taskId, { status: 'failed', error: '指令没有产生可执行结果，请检查 AI 配置或指令', finishedAt: Date.now() })
-            else this._updateTask(task.taskId, { status: 'succeeded', result: value, finishedAt: Date.now() })
+            else this._updateTask(task.taskId, { status: 'succeeded', result: this._normalizeCommandResult(value), finishedAt: Date.now() })
           })
-          .catch(error => this._updateTask(task.taskId, { status: 'failed', error: error.message, finishedAt: Date.now() }))
+          .catch(error => this._finishFailedTask(task.taskId, error))
         return result({ accepted: true, taskId: task.taskId, status: task.status, text: args.text.trim() })
       } catch (error) {
         return errorResult(error.message)
@@ -357,6 +364,24 @@ class BedbooMcpServer {
     const task = this.tasks.get(taskId)
     if (!task) return
     Object.assign(task, patch, { updatedAt: Date.now() })
+  }
+
+  _finishFailedTask (taskId, error) {
+    const task = this.tasks.get(taskId)
+    if (!task || task.status === 'cancelled' || task.status === 'failed' || task.status === 'succeeded') return
+    if (task.status === 'cancelling') {
+      this._updateTask(taskId, { status: 'cancelled', cancelError: error?.message ?? String(error), finishedAt: Date.now() })
+      return
+    }
+    this._updateTask(taskId, { status: 'failed', error: error?.message ?? String(error), finishedAt: Date.now() })
+  }
+
+  _normalizeCommandResult (value) {
+    if (value !== this.controller) return value
+    return {
+      action: 'controller_updated',
+      control: this.controller.controlState?.() ?? null
+    }
   }
 
   _observeEvent (event) {

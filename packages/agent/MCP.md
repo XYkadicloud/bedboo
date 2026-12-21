@@ -99,6 +99,8 @@ stdio 是最简单的接入方式。客户端需要能启动一个本机子进�
 
 也可使用 loopback HTTP。可以在启动环境中设置 `BEDBOO_MCP_HTTP=1`、`BEDBOO_MCP_TOKEN` 和 `BEDBOO_MCP_PORT`，也可以在本机控制面板点击“启动 MCP HTTP”。面板会显示本机地址和 Bearer token，供本机 MCP 客户端配置使用。服务只监听 `127.0.0.1`，请求必须带相同的 Bearer token，并使用 MCP 支持的 JSON-RPC 请求头。面板可以停止该 HTTP 传输。不要把端口映射到公网。此方式只适用于能访问该机器本机服务且支持 MCP HTTP 传输的客户端。
 
+控制面板里的“MCP 工具”开关用于启用或暂停 MCP 控制调用，和启动或停止 HTTP 传输是两个独立设置。暂停后，已有的 stdio 或 HTTP 连接仍能读取状态和事件，但不能提交技能、文字命令或设置。MCP 客户端不能自行重新启用控制，需由主人在本机面板恢复。停止 HTTP 传输不会自动关闭 MCP 工具开关；stdio 是否可用取决于客户端是否仍维持该进程连接。
+
 ## 验证边界
 
 stdio MCP 传输和控制工具可通过项目测试验证。真实进服和物品操作仍需连接隔离 BDS 测试服检查。Gemini CLI 是否能启动本示例取决于本机 Gemini CLI 安装和 MCP 配置。没有在该环境完成 Gemini CLI 登录和实际会话前，不应把真实 Gemini 模型调用描述为已验证。
