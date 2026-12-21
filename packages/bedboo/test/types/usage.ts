@@ -69,6 +69,7 @@ console.log(testedVersions, latestSupportedVersion, oldestSupportedVersion, supp
 createBot({ client: bot._client, username: 'x' })
 // version: a protocol family, a BDS build, or mineflayer's false (auto = the default)
 createBot({ username: 'v', version: '1.26.52.3' })
+createBot({ username: 'v', version: '1.26.71.1' })
 createBot({ username: 'v', version: false })
 
 // transports (BotOptions extends bedrock-protocol's ClientOptions, NethernetOptions from the patch)

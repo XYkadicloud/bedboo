@@ -5,7 +5,7 @@
  *   node bedd_follow.js                       (the only running BeDD game)
  *   node bedd_follow.js --instance <instance> (or --pid <pid>, or --url <ws://…> --token <token>)
  * and walk another player near the client. Say "stop" / "follow" in chat to pause / resume.
- * --version names the game's protocol family (default 1.26.60).
+ * --version names the game's protocol family (default 1.26.60; use 1.26.70 only after updating this game client).
  */
 const bedboo = require('bedboo')
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')

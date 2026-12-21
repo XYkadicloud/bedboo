@@ -164,6 +164,91 @@ describe('safety under combat guards', () => {
     assert.strictEqual(safety.inWall(), false)
   })
 
+  it('detects fire and powder snow, while leather boots protect against powder snow', () => {
+    const bot = fakeBot()
+    const safety = new Safety(bot)
+    assert.strictEqual(safety.environmentHazard(), null)
+
+    bot.entity.onFire = true
+    assert.strictEqual(safety.environmentHazard(), 'fire', 'burning entity')
+    bot.entity.onFire = false
+
+    const blockAt = bot.blockAt
+    bot.blockAt = (position) => {
+      const block = blockAt(position)
+      return position.floored().equals(new Vec3(0, 0, 0))
+        ? { ...block, name: 'soul_campfire' }
+        : block
+    }
+    assert.strictEqual(safety.environmentHazard(), 'fire', 'campfire below the feet')
+
+    bot.blockAt = (position) => {
+      const block = blockAt(position)
+      return position.floored().equals(new Vec3(0, -1, 0))
+        ? { ...block, name: 'campfire' }
+        : block
+    }
+    assert.strictEqual(safety.environmentHazard(), 'fire', 'campfire under the feet')
+
+    bot.blockAt = (position) => {
+      const block = blockAt(position)
+      return position.floored().equals(new Vec3(0, 1, 0))
+        ? { ...block, name: 'fire' }
+        : block
+    }
+    assert.strictEqual(safety.environmentHazard(), 'fire', 'fire at head height')
+
+    bot.blockAt = (position) => {
+      const block = blockAt(position)
+      return position.floored().equals(new Vec3(0, 0, 0))
+        ? { ...block, name: 'powder_snow' }
+        : block
+    }
+    assert.strictEqual(safety.environmentHazard(), 'powder-snow')
+    bot.inventory.slots[8] = { name: 'leather_boots' }
+    assert.strictEqual(safety.environmentHazard(), null, 'leather boots prevent powder-snow sinking')
+  })
+
+  it('leaves an active fire hazard as soon as it clears', async () => {
+    const bot = fakeBot()
+    const safety = new Safety(bot)
+    bot.entity.onFire = true
+    const navigate = require('../src/skills/navigate')
+    const movements = navigate.movements
+    const goto = navigate.goto
+    let attempts = 0
+    navigate.movements = () => ({})
+    navigate.goto = async () => {
+      attempts++
+      if (attempts === 1) throw new Error('first safe cell is blocked')
+      bot.entity.onFire = false
+    }
+    try {
+      assert.strictEqual(await safety.escapeHazard(), 'escaped')
+    } finally {
+      navigate.movements = movements
+      navigate.goto = goto
+    }
+    assert.strictEqual(attempts, 2, 'tries another safe cell after the nearest route fails')
+  })
+
+  it('stops moving when there is no safe exit from a fire hazard', async () => {
+    const bot = fakeBot()
+    const safety = new Safety(bot)
+    bot.entity.onFire = true
+    let cleared = false
+    bot.blockAt = (position) => ({
+      name: 'air',
+      position: position.floored(),
+      boundingBox: 'empty',
+      shapes: []
+    })
+    bot.clearControlStates = () => { cleared = true }
+
+    assert.strictEqual(await safety.escapeHazard(), 'no safe exit')
+    assert.ok(cleared, 'leaves controls clear after failing to find a safe cell')
+  })
+
   it('a fight against a mob out of reach gives way to one hitting the bot from up close', () => {
     const bot = fakeBot()
     const safety = new Safety(bot)
@@ -317,7 +402,7 @@ describe('skills', () => {
     assert.strictEqual(fuelFor([25], 8), 4)
   })
 
-  it('rest: sleep at night with a bed (overworld only); shelter without bed and armor only when asked', () => {
+  it('rest: sleep at night with a bed and shelter without a bed when enabled', () => {
     const rest = require('../src/skills/rest')
     const bot = fakeBot()
     bot.registry = { blocksByName: { bed: { id: 1 } } }
@@ -335,7 +420,7 @@ describe('skills', () => {
     bot.inventory.items = () => []
     bot.inventory.slots[5] = { name: 'iron_helmet' }
     bot.inventory.slots[6] = { name: 'iron_chestplate' }
-    assert.strictEqual(rest.restMode(bot, { shelter: true }), null, 'armored: the night is no reason to stop')
+    assert.strictEqual(rest.restMode(bot, { shelter: true }), 'shelter', 'shelter mode covers the night even when armored')
   })
 
   it('inventory: junk, surplus blocks and replaced tools go when it is full; wanted drops are still picked up', async () => {

@@ -499,6 +499,19 @@ async function build (bot, args) {
     const inside = door.pos.minus(outward(compiled, door.pos))
     agent.state.home = { name: compiled.name, door: { x: door.pos.x, y: door.pos.y, z: door.pos.z }, inside: { x: inside.x, y: inside.y, z: inside.z } }
   }
+  if (agent && v.ok) {
+    // A protected build volume alone does not prove that a container belongs to this Agent.
+    // Only container blocks that were part of a successfully verified blueprint may be deposited into.
+    agent.state.ownedContainers ??= []
+    for (const placement of compiled.placements) {
+      const name = placement.names.find((n) => ['chest', 'trapped_chest', 'barrel'].includes(n))
+      if (!name) continue
+      const pos = { x: placement.pos.x, y: placement.pos.y, z: placement.pos.z }
+      if (!agent.state.ownedContainers.some((c) => c.pos.x === pos.x && c.pos.y === pos.y && c.pos.z === pos.z)) {
+        agent.state.ownedContainers.push({ name, pos })
+      }
+    }
+  }
   await leave(bot, compiled, { signal })
   const result = {
     blueprint: compiled.name,

@@ -94,11 +94,26 @@ const LEGACY_ACTION_IDS_1_26_60 = Object.freeze({
 })
 
 /**
+ * 1.26.70 (feature `stackRequestHasCraftDiscPress`, protocol 2259) replaces the reserved wire action with
+ * `craft_disc_press` at action type 16. It uses the legacy id 18, with non_implemented / results_deprecated
+ * remaining at 19 / 20. The action's body carries a track sound event id and craft count.
+ */
+const LEGACY_ACTION_IDS_1_26_70 = Object.freeze({
+  ...LEGACY_ACTION_IDS,
+  craft_disc_press: 18,
+  non_implemented: 19,
+  results_deprecated: 20
+})
+
+/**
  * @param {(name: string) => any} [supportFeature] the family's feature table (`bot.supportFeature`)
  * @returns {Readonly<Record<string, number>>} the legacy action ids of that family (the 1.26.51 table without one)
  */
 function legacyActionIds (supportFeature) {
-  return typeof supportFeature === 'function' && supportFeature('stackRequestHasCraftReserved') === true ? LEGACY_ACTION_IDS_1_26_60 : LEGACY_ACTION_IDS
+  if (typeof supportFeature !== 'function') return LEGACY_ACTION_IDS
+  if (supportFeature('stackRequestHasCraftDiscPress') === true) return LEGACY_ACTION_IDS_1_26_70
+  if (supportFeature('stackRequestHasCraftReserved') === true) return LEGACY_ACTION_IDS_1_26_60
+  return LEGACY_ACTION_IDS
 }
 
 const COUNTED = new Set(['take', 'place', 'drop', 'destroy', 'consume'])
@@ -151,6 +166,16 @@ function normalizeAction (action, legacyIds = LEGACY_ACTION_IDS) {
   if (WITH_DESTINATION.has(action.type_id)) out.destination = normalizeSlotInfo(action.destination, `${action.type_id} destination`)
   if (action.type_id === 'drop') out.randomly = !!action.randomly
   if (action.type_id === 'craft_creative' || action.type_id === 'craft_recipe') out.times_crafted = action.times_crafted ?? 1
+  if (action.type_id === 'craft_disc_press') {
+    if (typeof action.track_sound_event_id !== 'string' || !action.track_sound_event_id || action.track_sound_event_id.length > 128) {
+      throw new TypeError('item stack request: craft_disc_press track_sound_event_id must be a non-empty string of at most 128 characters')
+    }
+    const timesCrafted = action.times_crafted ?? 1
+    if (!Number.isInteger(timesCrafted) || timesCrafted < 1 || timesCrafted > 255) {
+      throw new TypeError(`item stack request: craft_disc_press times_crafted must be 1..255, got ${timesCrafted}`)
+    }
+    out.times_crafted = timesCrafted
+  }
   return out
 }
 
@@ -319,4 +344,4 @@ function createStackRequestManager (bot, { timeout: defaultTimeout = DEFAULT_TIM
   }
 }
 
-module.exports = { createStackRequestManager, normalizeAction, legacyActionIds, StackRequestError, LEGACY_ACTION_IDS, LEGACY_ACTION_IDS_1_26_60, DEFAULT_TIMEOUT_MS }
+module.exports = { createStackRequestManager, normalizeAction, legacyActionIds, StackRequestError, LEGACY_ACTION_IDS, LEGACY_ACTION_IDS_1_26_60, LEGACY_ACTION_IDS_1_26_70, DEFAULT_TIMEOUT_MS }

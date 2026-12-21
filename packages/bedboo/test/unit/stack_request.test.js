@@ -4,7 +4,7 @@
 const { describe, it } = require('node:test')
 const assert = require('assert')
 const { createFakeBot } = require('./helpers/fake')
-const { createStackRequestManager, normalizeAction, legacyActionIds, StackRequestError, LEGACY_ACTION_IDS, LEGACY_ACTION_IDS_1_26_60 } = require('../../lib/bedrock/stack_request')
+const { createStackRequestManager, normalizeAction, legacyActionIds, StackRequestError, LEGACY_ACTION_IDS, LEGACY_ACTION_IDS_1_26_60, LEGACY_ACTION_IDS_1_26_70 } = require('../../lib/bedrock/stack_request')
 const { createSupportFeature } = require('../../lib/bedrock/features')
 const slots = require('../../lib/bedrock/slots')
 const { TEST_VERSION } = require('../version')
@@ -58,9 +58,11 @@ describe('item stack requests', () => {
     assert.strictEqual(normalizeAction({ ...EVERY_ACTION[0], legacy_type_id: 0 }).legacy_type_id, 0, 'an explicit value is kept')
   })
 
-  it('1.26.60 legacy ids: craft_reserved 18, non_implemented 19, results_deprecated 20 (stackRequestHasCraftReserved)', async () => {
+  it('1.26.60 / 1.26.70 action ids: craft_reserved vs craft_disc_press', async () => {
     assert.strictEqual(legacyActionIds(createSupportFeature(null, { version: '1.26.60' })), LEGACY_ACTION_IDS_1_26_60)
     assert.strictEqual(legacyActionIds(createSupportFeature(null, { version: '1.26.63.1' })), LEGACY_ACTION_IDS_1_26_60)
+    assert.strictEqual(legacyActionIds(createSupportFeature(null, { version: '1.26.70' })), LEGACY_ACTION_IDS_1_26_70)
+    assert.strictEqual(legacyActionIds(createSupportFeature(null, { version: '1.26.71.1' })), LEGACY_ACTION_IDS_1_26_70)
     assert.strictEqual(legacyActionIds(createSupportFeature(null, { version: '1.26.51' })), LEGACY_ACTION_IDS)
     assert.strictEqual(legacyActionIds(createSupportFeature(null, { version: '1.26.40' })), LEGACY_ACTION_IDS)
     assert.strictEqual(legacyActionIds(undefined), LEGACY_ACTION_IDS)
@@ -69,21 +71,28 @@ describe('item stack requests', () => {
       if (!['non_implemented', 'results_deprecated'].includes(name)) assert.strictEqual(LEGACY_ACTION_IDS_1_26_60[name], id, name)
     }
     assert.strictEqual(LEGACY_ACTION_IDS.craft_reserved, undefined)
-    // the bot's manager numbers with its family's table; 1.26.60's own serializer writes every action, craft_reserved too
+    assert.deepStrictEqual([LEGACY_ACTION_IDS_1_26_70.craft_disc_press, LEGACY_ACTION_IDS_1_26_70.non_implemented, LEGACY_ACTION_IDS_1_26_70.results_deprecated], [18, 19, 20])
+    assert.strictEqual(LEGACY_ACTION_IDS_1_26_70.craft_reserved, undefined)
+    // The manager's legacy ids must match the family's action mapper and serializer.
     const { createSerializer, createDeserializer } = require('bedrock-protocol/src/transforms/serializer')
-    for (const [version, table] of [['1.26.60', LEGACY_ACTION_IDS_1_26_60], ['1.26.51', LEGACY_ACTION_IDS]]) {
+    for (const [version, wireVersion, table] of [['1.26.60', '1.26.60', LEGACY_ACTION_IDS_1_26_60], ['1.26.70', '1.26.70', LEGACY_ACTION_IDS_1_26_70], ['1.26.71.1', '1.26.70', LEGACY_ACTION_IDS_1_26_70], ['1.26.51', '1.26.51', LEGACY_ACTION_IDS]]) {
       const { bot } = await createFakeBot({ version })
       const mgr = bot._bedrock.stackRequests
       assert.strictEqual(mgr.LEGACY_ACTION_IDS, table, version)
       assert.strictEqual(mgr.normalizeAction({ type_id: 'results_deprecated', result_items: [], times_crafted: 1 }).legacy_type_id, table.results_deprecated, version)
-      const actions = version === '1.26.60' ? [...EVERY_ACTION, { type_id: 'craft_reserved', reserved_id: 'x', times_crafted: 1 }] : EVERY_ACTION
+      const actions = version === '1.26.60'
+        ? [...EVERY_ACTION, { type_id: 'craft_reserved', reserved_id: 'x', times_crafted: 1 }]
+        : version === '1.26.70' || version === '1.26.71.1'
+          ? [...EVERY_ACTION, { type_id: 'craft_disc_press', track_sound_event_id: 'record.flurry', times_crafted: 1 }]
+          : EVERY_ACTION
       const { request } = mgr.create(actions)
-      const buf = createSerializer(version).createPacketBuffer({ name: 'item_stack_request', params: { requests: [request] } })
-      const back = createDeserializer(version).parsePacketBuffer(buf).data.params.requests[0].actions
+      const buf = createSerializer(wireVersion).createPacketBuffer({ name: 'item_stack_request', params: { requests: [request] } })
+      const back = createDeserializer(wireVersion).parsePacketBuffer(buf).data.params.requests[0].actions
       assert.deepStrictEqual(back.map(a => [a.type_id, a.legacy_type_id]), actions.map(a => [a.type_id, table[a.type_id]]), version)
       bot.end?.()
     }
     assert.throws(() => normalizeAction({ type_id: 'craft_reserved', reserved_id: 'x', times_crafted: 1 }), /unknown action type craft_reserved/, 'not a 1.26.51 action')
+    assert.throws(() => normalizeAction({ type_id: 'craft_disc_press', track_sound_event_id: 'record.flurry' }), /unknown action type craft_disc_press/, 'not a pre-2259 action')
   })
 
   it('validation: what BDS would answer with a disconnect throws before sending', () => {
@@ -93,6 +102,12 @@ describe('item stack requests', () => {
     assert.throws(() => normalizeAction({ type_id: 'hug' }), /unknown action type hug/)
     assert.throws(() => normalizeAction({ type_id: 'take', count: 1, source: { slot_type: {}, slot: 0 }, destination: info('cursor', 0) }), /container_id/)
     assert.throws(() => normalizeAction({ type_id: 'take', count: 1, source: info('hotbar', 256), destination: info('cursor', 0) }), /invalid take source slot/)
+    assert.throws(() => normalizeAction({ type_id: 'craft_disc_press' }, LEGACY_ACTION_IDS_1_26_70), /track_sound_event_id/)
+    assert.throws(() => normalizeAction({ type_id: 'craft_disc_press', track_sound_event_id: 'record.flurry', times_crafted: 0 }, LEGACY_ACTION_IDS_1_26_70), /times_crafted/)
+    assert.deepStrictEqual(
+      normalizeAction({ type_id: 'craft_disc_press', track_sound_event_id: 'record.flurry' }, LEGACY_ACTION_IDS_1_26_70),
+      { type_id: 'craft_disc_press', track_sound_event_id: 'record.flurry', times_crafted: 1, legacy_type_id: 18 }
+    )
     // slots.resolve() shape is accepted and normalized
     const a = normalizeAction({ type_id: 'drop', count: 2, source: { container_id: 'hotbar', slot: 3, stack_network_id: 17 } })
     assert.deepStrictEqual(a, { type_id: 'drop', count: 2, legacy_type_id: 3, randomly: false, source: { slot_type: { container_id: 'hotbar' }, slot: 3, stack_id: 17 } })

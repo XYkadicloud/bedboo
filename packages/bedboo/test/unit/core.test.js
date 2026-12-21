@@ -75,8 +75,8 @@ describe('core runtime: client, exports, registry', () => {
   })
 
   it('versions: every stable BDS family, resolveVersion (family / build / bedrock_ key), protocolFor', () => {
-    assert.deepStrictEqual(FAMILIES.map(f => [f.version, f.protocol]), [['1.26.40', 2168], ['1.26.45', 2169], ['1.26.51', 2193], ['1.26.60', 2225]])
-    assert.deepStrictEqual(FAMILIES.flatMap(f => f.bds), ['1.26.42.1', '1.26.43.1', '1.26.44.3', '1.26.45.1', '1.26.50.5', '1.26.51.1', '1.26.52.3', '1.26.60.6', '1.26.61.1', '1.26.62.1', '1.26.63.1'])
+    assert.deepStrictEqual(FAMILIES.map(f => [f.version, f.protocol]), [['1.26.40', 2168], ['1.26.45', 2169], ['1.26.51', 2193], ['1.26.60', 2225], ['1.26.70', 2259]])
+    assert.deepStrictEqual(FAMILIES.flatMap(f => f.bds), ['1.26.42.1', '1.26.43.1', '1.26.44.3', '1.26.45.1', '1.26.50.5', '1.26.51.1', '1.26.52.3', '1.26.60.6', '1.26.61.1', '1.26.62.1', '1.26.63.1', '1.26.70.3', '1.26.71.1'])
     assert.strictEqual(resolveVersion('1.26.51'), '1.26.51')
     assert.strictEqual(resolveVersion('1.26.52.3'), '1.26.51')
     assert.strictEqual(resolveVersion('1.26.50.5'), '1.26.51')
@@ -84,7 +84,11 @@ describe('core runtime: client, exports, registry', () => {
     assert.strictEqual(resolveVersion('1.26.44.3'), '1.26.40')
     assert.strictEqual(resolveVersion('bedrock_1.26.45'), '1.26.45')
     assert.strictEqual(resolveVersion('bedrock_1.26.45.1'), '1.26.45')
+    assert.strictEqual(resolveVersion('1.26.70.3'), '1.26.70')
+    assert.strictEqual(resolveVersion('1.26.71.1'), '1.26.70')
+    assert.strictEqual(resolveVersion('bedrock_1.26.71.1'), '1.26.70')
     assert.strictEqual(protocolFor('1.26.60'), 2225)
+    assert.strictEqual(protocolFor('1.26.70'), 2259)
     assert.strictEqual(protocolFor('1.26.43.1'), 2168)
     assert.strictEqual(findFamily('1.21.50'), null)
     for (const bad of ['1.21.50', '1.26.53.1', '', undefined, 2193]) {
@@ -126,6 +130,17 @@ describe('core runtime: client, exports, registry', () => {
       assert.strictEqual(bot.protocolVersion, 2225, version)
       assert.strictEqual(bot.supportFeature('actionPacketsHaveHand'), true, version)
       assert.ok(bot.registry.blocksByName.disc_press, version + ': the 1.26.60 data (a block new in 1.26.60)')
+    }
+    for (const version of ['1.26.70', '1.26.70.3', '1.26.71.1', 'bedrock_1.26.70', 'bedrock_1.26.71.1']) {
+      const { bot } = await createFakeBot({ version })
+      assert.strictEqual(bot.version, '1.26.70', version)
+      assert.strictEqual(bot.protocolVersion, 2259, version)
+      assert.ok(bot.registry.blocksByName.pale_oak_log, version + ': the 1.26.70 data')
+      assert.ok(bot.registry.blocksByName.brittle_ice, version + ': a 2259 winter block')
+      assert.ok(bot.registry.itemsByName.music_disc_flurry, version + ': a 2259 item')
+      assert.strictEqual(bot.registry.biomesByName.ice_caves?.id, 196, version + ': the new biome id')
+      assert.strictEqual(bot.supportFeature('stackRequestHasCraftReserved'), false, version)
+      assert.strictEqual(bot.supportFeature('stackRequestHasCraftDiscPress'), true, version)
     }
     const untested = FAMILIES.find(f => !bedboo.testedVersions.includes(f.version))
     if (untested) {

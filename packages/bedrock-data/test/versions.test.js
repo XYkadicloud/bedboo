@@ -97,4 +97,14 @@ describe('@bedboo/bedrock-data generator inputs', () => {
     }
     assert.strictEqual(tables.forVersion('1.26.51').EFFECTS, tables.EFFECTS)
   })
+
+  it('adds Ice Caves only to the 1.26.70 family', () => {
+    for (const version of ['1.26.40', '1.26.45', '1.26.51', '1.26.60']) {
+      assert.strictEqual(tables.forVersion(version).BIOME_IDS_ADDED.ice_caves, undefined, version)
+      assert.strictEqual(tables.forVersion(version).BIOMES_ADDED.ice_caves, undefined, version)
+    }
+    assert.strictEqual(tables.forVersion('1.26.60').BIOME_IDS_ADDED.dappled_forest, 195)
+    assert.strictEqual(tables.forVersion('1.26.70').BIOME_IDS_ADDED.ice_caves, 196)
+    assert.deepStrictEqual(tables.forVersion('1.26.70').BIOMES_ADDED.ice_caves, { displayName: 'Ice Caves', category: 'underground' })
+  })
 })

@@ -1,7 +1,7 @@
 {
   "name": "bedboo",
   "version": "0.0.0",
-  "description": "Minecraft Bedrock Edition bot library with a mineflayer-compatible API (createBot, bot.*, events, plugins, typings) for Bedrock Dedicated Server 1.26.40 – 1.26.60 (BDS 1.26.42.1 – 1.26.63.1)",
+  "description": "Minecraft Bedrock Edition bot library with a mineflayer-compatible API (createBot, bot.*, events, plugins, typings) for Bedrock Dedicated Server 1.26.40 – 1.26.70 (BDS 1.26.42.1 – 1.26.71.1)",
   "license": "LGPL-3.0-only",
   "main": "index.js",
   "types": "index.d.ts",
@@ -46,8 +46,8 @@
   },
   "dependencies": {
     "@bedboo/bedrock-data": "workspace:*",
-    "bedrock-protocol": "3.61.0",
-    "minecraft-data": "3.119.0",
+    "bedrock-protocol": "3.62.0",
+    "minecraft-data": "3.120.0",
     "mineflayer": "4.39.0",
     "prismarine-block": "1.23.0",
     "prismarine-chat": "1.13.0",

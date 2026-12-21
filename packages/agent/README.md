@@ -21,6 +21,72 @@ await agent.stop()
 
 The agent joins as an ordinary offline player: no operator rights, no commands.
 
+## Live AI control and local panel
+
+The AI controller is an optional decision layer. Agent continues to execute every action as a cancellable script skill.
+The default **script** mode needs no model or API key. **hybrid** runs explicit commands and configured keyword rules
+locally, then sends unmatched owner instructions to the model. **ai** sends owner instructions to the model and can
+optionally poll on a timer. Mode, prompt, skills, player permissions, prefix, and keyword mappings can change while the
+Bedrock session stays connected.
+
+The minimal setup uses Agent, AIController, and ControlPanel from the package entry point. Create and start the Agent,
+start AIController with an owner name and mode **script**, then start ControlPanel on **127.0.0.1** with port **0** and
+print its URL. The working example is **examples/ai-control.js**.
+
+Run **pnpm --filter @bedboo/agent start:control**. Set **BEDROCK_HOST** and optionally **BEDROCK_PORT**,
+**BEDROCK_USERNAME**, **BEDROCK_VERSION**, **BEDBOO_OWNER**, and **BEDBOO_PANEL_PORT**.
+
+The optional model uses an OpenAI-compatible **/chat/completions** endpoint. Set **BEDBOO_AI_BASE_URL**,
+**BEDBOO_AI_MODEL**, and **BEDBOO_AI_API_KEY** in the process environment. The local panel can update the endpoint and
+model name, and never displays or stores the API key. No provider is selected by default.
+
+The panel uses Node's built-in HTTP server and binds only to **127.0.0.1**. It shows position, health, hunger, inventory,
+players, recent chat, active skill progress, and recent agent events. It can send commands, pause or resume decisions,
+switch modes, adjust polling, edit the prompt, change enabled skills, and map literal keywords to a fixed skill command.
+It does not reload or execute source code. Its browser requests are same-origin and carry a per-process token.
+
+### MCP access
+
+The same controller can be exposed to an MCP client using MCP protocol version 2025-03-26 without adding a package. Construct an MCP server with the existing
+AIController and optional BEDBOO_MCP_TOKEN, then call startStdio in the same Node process as the running Agent. The MCP
+client must launch that process as a stdio MCP server. The optional HTTP transport uses startHttp with host
+127.0.0.1 and port 0. Copy the resulting mcp.url into a local MCP client configuration and provide the same
+BEDBOO_MCP_TOKEN as a bearer token. HTTP refuses non-loopback binds and requests without the token.
+
+MCP tools are bedboo_get_state, bedboo_get_events, bedboo_send_command, and bedboo_configure. Configuration is limited
+to the owner name, control mode, polling interval, prefix, player permission, keyword rules, prompt, and allowed skill
+list. A command goes through AIController.panelCommand, so slash commands are rejected and existing owner confirmation
+gates still apply. There are no shell, source-file, secret-reading, or raw packet tools.
+
+In-game commands from the configured owner include **ai mode script**, **ai mode hybrid**, **ai mode ai**, **ai poll 0**,
+**ai poll 30000**, **ai pause**, **ai resume**, **ai players off|chat|play**, and **stop**. A new owner instruction cancels
+the current skill before the new one starts. **players: 'chat'** lets addressed players talk to the model, with skill
+execution blocked. **players: 'play'** allows configured keyword commands and safe follow, collect, or sleep requests.
+Dangerous actions, including player combat, valuable deposits, non-natural building block mining, and builds over 64 blocks, wait
+for owner confirmation and expire after 60 seconds.
+
+The controller keeps a bounded event stream and feeds failures, attacks, deaths, task completion, and owner instructions
+into the next model decision. Scripted collection follows drops after mining. Existing safety scripts handle hostile
+mobs and low hunger without model calls. At night in the Overworld, the controller pauses the current task and runs the
+rest skill. It uses a nearby bed, returns to the Agent's recorded base, or safely digs a three-block shelter and covers
+it when possible. It waits for day and climbs back out. Disconnecting alone does not reliably advance a BDS world clock.
+
+## Optional MCP bridge
+
+The package exports BedbooMcpServer and createMcpServer. This is an optional control bridge for an MCP-capable
+assistant. It exposes four bounded tools named bedboo_get_state, bedboo_get_events, bedboo_send_command, and
+bedboo_configure. It does not expose a shell, source files, arbitrary Bedrock packets, API keys, or slash commands.
+Dangerous actions still pass through AIController and wait for owner confirmation.
+
+The bridge supports newline-delimited JSON-RPC over stdio and authenticated JSON-RPC over loopback HTTP. In
+examples/ai-control.js set BEDBOO_MCP_STDIO=1 when an MCP host launches it as a stdio server. Set
+BEDBOO_MCP_HTTP=1 and a private BEDBOO_MCP_TOKEN to also run an HTTP endpoint. Alternatively, after creating and
+starting ai in another program, call createMcpServer(ai), then await mcp.startStdio() or
+await mcp.startHttp({ host: '127.0.0.1', port: 0 }).
+
+HTTP requires Authorization: Bearer token or X-Bedboo-MCP token. Keep that token in the MCP host's private
+configuration. The default HTTP bind address is loopback only.
+
 `Agent.create(opts)` options: `host`, `port`, `username` (default `Agent`), `bot` (use an existing spawned bot),
 `botOptions`, `safety` (`true` / options of src/safety.js / `false`), `autoEat`, `keepFed` (hunt for food between
 tasks when hungry), `recoverItems` (go back for the drops after a death), `rest` (default `true`: sleep through

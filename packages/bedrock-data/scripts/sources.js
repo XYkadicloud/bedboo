@@ -74,6 +74,15 @@ const PINS = {
     cloudburst: { repo: 'CloudburstMC/Data', sha: '0021592b1a4253528bad1e1d8b537e306e097557', license: 'Apache-2.0' },
     gophertunnel: { repo: 'Sandertv/gophertunnel', sha: 'd4836105abdc5de0496cf62b69413a591af5f8fb', license: 'MIT' }, // CurrentProtocol 2225 / 1.26.60 (+ layout fixes, #545)
     pmmp: { repo: 'pmmp/BedrockData', sha: 'bdb44a48fb6beffb6e9f6864f06d2232eb62b6a3', license: 'CC0-1.0' } // "Updated from 1.26.30" (latest; no 1.26.60 update yet)
+  },
+  '1.26.70': {
+    bds: '1.26.71.1',
+    // minecraft-data 3.120.0 (release d5aca536; data submodule f389277c)
+    mcdata: { repo: 'PrismarineJS/minecraft-data', sha: 'f389277c216ea12241899bc2229f24ad891ca425', dir: 'data/bedrock/1.26.70', license: 'MIT', files: { 'materials.json': 'data/bedrock/1.26.51/materials.json' } },
+    // 1.26.70 palette and item/entity dumps (keep .dat entity identifiers for this generator)
+    cloudburst: { repo: 'CloudburstMC/Data', sha: '9a8789872e1d6137a301b190b453cb3b358eff6d', license: 'Apache-2.0' },
+    gophertunnel: { repo: 'Sandertv/gophertunnel', sha: '50defa730ee5f2e77ad2bf3973d3bdc9a3ac05ba', license: 'MIT' }, // CurrentProtocol 2259 / 1.26.70
+    pmmp: { repo: 'pmmp/BedrockData', sha: 'bdb44a48fb6beffb6e9f6864f06d2232eb62b6a3', license: 'CC0-1.0' }
   }
 }
 

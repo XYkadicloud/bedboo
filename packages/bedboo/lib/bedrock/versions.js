@@ -8,7 +8,7 @@
  * family is what bedrock-protocol, minecraft-data (`bedrock_<family>`), `bot.version` and `@bedboo/bedrock-data`
  * are keyed by. A *build* is a BDS release ('1.26.52.3'); `createBot({ version })` accepts either.
  *
- * Every stable BDS released 2026-08-07 → 2026-11-07. A family listed here is only *tested* (accepted by
+ * Stable BDS releases supported by this checkout. A family listed here is only *tested* (accepted by
  * createBot) once @bedboo/bedrock-data ships data for it: see lib/version.js.
  */
 
@@ -17,7 +17,8 @@ const FAMILIES = Object.freeze([
   { version: '1.26.40', protocol: 2168, bds: ['1.26.42.1', '1.26.43.1', '1.26.44.3'] },
   { version: '1.26.45', protocol: 2169, bds: ['1.26.45.1'] },
   { version: '1.26.51', protocol: 2193, bds: ['1.26.50.5', '1.26.51.1', '1.26.52.3'] },
-  { version: '1.26.60', protocol: 2225, bds: ['1.26.60.6', '1.26.61.1', '1.26.62.1', '1.26.63.1'] }
+  { version: '1.26.60', protocol: 2225, bds: ['1.26.60.6', '1.26.61.1', '1.26.62.1', '1.26.63.1'] },
+  { version: '1.26.70', protocol: 2259, bds: ['1.26.70.3', '1.26.71.1'] }
 ].map(f => Object.freeze({ ...f, bds: Object.freeze([...f.bds]) })))
 
 const byFamily = new Map(FAMILIES.map(f => [f.version, f]))

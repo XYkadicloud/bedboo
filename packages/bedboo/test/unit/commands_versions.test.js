@@ -42,16 +42,18 @@ describe('command value types per family', () => {
     assert.deepStrictEqual(valueTypeKinds('1.26.45'), v40, '1.26.45 (BDS 1.26.45.1) numbers them like 1.26.40')
     assert.strictEqual(valueTypeKinds('1.26.60'), base, '1.26.60 (BDS 1.26.60.6 – 1.26.63.1) numbers them like 1.26.51')
     assert.strictEqual(valueTypeKinds('1.26.63.1'), base)
+    assert.strictEqual(valueTypeKinds('1.26.70'), base, '1.26.70 protocol 2259 keeps the 1.26.51 value type ids')
+    assert.strictEqual(valueTypeKinds('1.26.71.1'), base)
   })
 
   it('/execute run <command> recurses with the family\'s id', () => {
-    for (const [version, id] of [['1.26.40', 88], ['1.26.44.3', 88], ['1.26.45', 88], ['1.26.45.1', 88], ['1.26.51', 90], ['1.26.60', 90], ['1.26.62.1', 90]]) {
+    for (const [version, id] of [['1.26.40', 88], ['1.26.44.3', 88], ['1.26.45', 88], ['1.26.45.1', 88], ['1.26.51', 90], ['1.26.60', 90], ['1.26.62.1', 90], ['1.26.70', 90], ['1.26.71.1', 90]]) {
       const tree = createCommandTree({ version })
       tree.update(availableCommands(id))
       assert.deepStrictEqual(tree.complete('/execute run s'), ['say'], version)
     }
     // the other family's id is not a command there (no recursion)
-    for (const [version, id] of [['1.26.40', 90], ['1.26.45', 90], ['1.26.51', 88]]) {
+    for (const [version, id] of [['1.26.40', 90], ['1.26.45', 90], ['1.26.51', 88], ['1.26.70', 88]]) {
       const tree = createCommandTree({ version })
       tree.update(availableCommands(id))
       assert.deepStrictEqual(tree.complete('/execute run s'), [], version)

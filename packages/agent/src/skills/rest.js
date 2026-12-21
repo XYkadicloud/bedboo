@@ -51,7 +51,7 @@ function restMode (bot, { shelter = false } = {}) {
   if (bot.game?.dimension !== 'overworld' || !isNight(bot)) return null
   if (bedItem(bot) || bedNear(bot, 12)) return 'sleep'
   // underground the night changes nothing (caves are dark all day): a shelter only on the surface
-  if (shelter && wearsArmor(bot) < 2 && require('./survive').underOpenSky(bot)) return 'shelter'
+  if (shelter && require('./survive').underOpenSky(bot)) return 'shelter'
   return null
 }
 
@@ -210,6 +210,10 @@ async function waitForDay (bot, { signal, deadline }) {
 async function dugShelter (bot, { signal, deadline }) {
   const dig = require('../dig')
   const survive = require('./survive')
+  if (!inventory.filler(bot)) {
+    await require('./obtain').obtain(bot, { item: 'dirt', count: 1, signal })
+  }
+  if (!inventory.filler(bot)) throw new SkillError('cannot seal the night shelter without one filler block', { code: 'MISSING' })
   const top = bot.entity.position.floored()
   await dig.digDown(bot, top.y - 3, { signal })
   const feet = bot.entity.position.floored()

@@ -10,6 +10,11 @@ const runner = require('./src/runner')
 
 module.exports = {
   ...runner,
+  ...require('./src/ai'),
+  ...require('./src/control-panel'),
+  ...require('./src/mcp'),
+  ...require('./src/mcp'),
+  food: require('./src/food'),
   planner: require('./src/planner'),
   blueprint: require('./src/blueprint'),
   knowledge: require('./src/knowledge'),

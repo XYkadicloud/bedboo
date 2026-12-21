@@ -330,6 +330,8 @@ class Safety extends EventEmitter {
     // lava first
     const feet = bot.blockAt(bot.entity.position.floored())
     if (bot.entity.isInLava || world.isLava(feet)) { this.run('lava', () => this.escapeLava()); return }
+    const hazard = this.environmentHazard()
+    if (hazard) { this.run(hazard, () => this.escapeHazard()); return }
     // suffocating: gravel / sand fell into the head cell
     const head = bot.blockAt(bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0).floored())
     if (head && this.headInBlock() && head.diggable && !world.isProtected(bot, head.position) && !(this.headBlockedUntil > Date.now())) {
@@ -507,6 +509,73 @@ class Safety extends EventEmitter {
   headWet () {
     const e = this.bot.entity
     return !!e && world.isWater(this.bot.blockAt(e.position.offset(0, e.eyeHeight ?? 1.62, 0).floored()))
+  }
+
+  /** active block hazards the pathfinder avoids but the idle Agent did not previously escape from */
+  environmentHazard () {
+    const bot = this.bot
+    const entity = bot.entity
+    if (!entity) return null
+    const feet = bot.blockAt(entity.position.floored())
+    const head = bot.blockAt(entity.position.offset(0, entity.eyeHeight ?? 1.62, 0).floored())
+    const floor = bot.blockAt(entity.position.floored().offset(0, -1, 0))
+    if (entity.onFire || [feet, head].some(block => block && /^(?:soul_)?fire$|^(?:soul_)?campfire$/.test(block.name)) ||
+      (floor && /^(?:soul_)?campfire$/.test(floor.name))) return 'fire'
+    const leatherBoots = /^leather_boots$/.test(bot.inventory?.slots?.[8]?.name ?? '')
+    if (!leatherBoots && [feet, head].some(block => block && /powder_snow/.test(block.name))) return 'powder-snow'
+    return null
+  }
+
+  /** move to a nearby safe standable cell when burning or caught in powder snow */
+  async escapeHazard () {
+    const bot = this.bot
+    const here = bot.entity.position.floored()
+    const safeCell = (pos) => {
+      if (!world.standable(bot, pos)) return false
+      const feet = bot.blockAt(pos)
+      const head = bot.blockAt(pos.offset(0, 1, 0))
+      const floor = bot.blockAt(pos.offset(0, -1, 0))
+      if ([feet, head, floor].some(block => block && (world.isLava(block) || /fire|campfire|magma|powder_snow|cactus|sweet_berry|wither_rose/.test(block.name)))) return false
+      return !world.isProtected(bot, pos)
+    }
+    const candidates = []
+    for (let dx = -6; dx <= 6; dx++) {
+      for (let dz = -6; dz <= 6; dz++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          const pos = here.offset(dx, dy, dz)
+          if ((!dx && !dy && !dz) || !safeCell(pos)) continue
+          const score = Math.hypot(dx, dz) + Math.abs(dy) * 1.5
+          candidates.push({ pos, score })
+        }
+      }
+    }
+    candidates.sort((a, b) => a.score - b.score)
+    if (!candidates.length) {
+      bot.clearControlStates()
+      return 'no safe exit'
+    }
+    const navigate = require('./skills/navigate')
+    const { goals } = require('mineflayer-pathfinder')
+    const moves = navigate.movements(bot, { canDig: false, allowParkour: false, maxDropDown: 1 })
+    for (const { pos } of candidates.slice(0, 12)) {
+      if (bot.health <= 0 || !this.environmentHazard()) return 'escaped'
+      try {
+        await navigate.goto(bot, new goals.GoalNear(pos.x, pos.y, pos.z, 0), {
+          timeout: 2500,
+          attempts: 0,
+          stuckMs: 1200,
+          legs: false,
+          escape: false,
+          safety: false,
+          movements: moves
+        })
+        if (!this.environmentHazard()) return 'escaped'
+      } catch {
+        // A nearby cell can be unreachable while a cell around the next side is safe.
+      }
+    }
+    bot.clearControlStates()
+    return this.environmentHazard() ? 'still in hazard' : 'escaped'
   }
 
   /** a full block in the head cell (gravel, sand fell into it): suffocating */

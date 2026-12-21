@@ -197,9 +197,11 @@ const PROTOCOL = {
   // 1.26.60 (protocol 2225) added the hand ('main_hand' | 'off_hand', u8) to animate and to the item_use_on_entity
   // and item_release transactions (item_use has had it all along): bedboo lib/bedrock/transactions.js, entities plugin
   actionPacketsHaveHand: false,
-  // 1.26.60 inserted the item stack request action craft_reserved (legacy id 18) before non_implemented and
-  // results_deprecated (legacy 19 / 20 instead of 18 / 19): bedboo lib/bedrock/stack_request.js
-  stackRequestHasCraftReserved: false
+  // 1.26.60 inserted craft_reserved (legacy id 18) before non_implemented and results_deprecated.
+  // 1.26.70 replaces that wire action at id 16 with craft_disc_press (also legacy id 18). The following
+  // non_implemented / results_deprecated actions still carry legacy ids 19 / 20 in both families.
+  stackRequestHasCraftReserved: false,
+  stackRequestHasCraftDiscPress: false
 }
 for (const name of Object.keys(PROTOCOL)) {
   if (name in BEDROCK || name in JAVA) throw new Error(`feature ${name}: a bedboo protocol feature must not reuse a minecraft-data or Java name`)

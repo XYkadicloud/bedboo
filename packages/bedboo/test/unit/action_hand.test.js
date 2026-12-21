@@ -1,5 +1,5 @@
 'use strict'
-// 1.26.60: animate, item_use_on_entity and item_release carry the hand (feature actionPacketsHaveHand)
+// 1.26.60 and 1.26.70: action packets carry the hand (feature actionPacketsHaveHand)
 const { describe, it } = require('node:test')
 const assert = require('assert')
 const { createSerializer, createDeserializer } = require('bedrock-protocol/src/transforms/serializer')
@@ -42,6 +42,8 @@ describe('actionPacketsHaveHand (1.26.60)', () => {
       }
     }
     assert.strictEqual(createSupportFeature(null, { version: '1.26.63.1' })('actionPacketsHaveHand'), true)
+    assert.strictEqual(createSupportFeature(null, { version: '1.26.70' })('actionPacketsHaveHand'), true)
+    assert.strictEqual(createSupportFeature(null, { version: '1.26.71.1' })('actionPacketsHaveHand'), true)
     assert.strictEqual(createSupportFeature(null, { version: '1.26.51' })('actionPacketsHaveHand'), false)
   })
 
@@ -65,6 +67,7 @@ describe('actionPacketsHaveHand (1.26.60)', () => {
       assert.strictEqual(roundTrip(version, 'inventory_transaction', buildUseItem(bot)).transaction.transaction_data.action_type, 'click_air', version)
     }
     assert.deepStrictEqual(actionHand(builderBot('1.26.60')), { hand: 'main_hand' })
+    assert.deepStrictEqual(actionHand(builderBot('1.26.70')), { hand: 'main_hand' })
     assert.deepStrictEqual(actionHand(builderBot('1.26.60'), 'off_hand'), { hand: 'off_hand' })
     assert.deepStrictEqual(actionHand(builderBot('1.26.51')), {})
     assert.deepStrictEqual(actionHand(builderBot('1.26.51'), 'off_hand'), {})

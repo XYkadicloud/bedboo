@@ -358,17 +358,23 @@ async function staircaseStep (bot, signal) {
  * @param {Vec3} center
  * @param {{ signal?: AbortSignal, radius?: number, wait?: number, timeout?: number, item?: string }} [opts]
  */
-async function pickupNear (bot, center, { signal, radius = 3, wait = 900, timeout = 9000, item } = {}) {
+async function pickupNear (bot, center, { signal, radius = 3, wait = 900, timeout = 9000, item, items } = {}) {
   const started = Date.now()
-  const before = item ? inventory.count(bot, item) : 0
+  const allowed = items == null ? null : new Set([].concat(items))
+  if (allowed && (!allowed.size || allowed.size > 20 || [...allowed].some((name) => typeof name !== 'string' || !name))) {
+    throw new SkillError('items must contain 1..20 item names', { code: 'INVALID_ARGS' })
+  }
+  const tracked = allowed ?? (item ? new Set([item]) : null)
+  const before = tracked ? Object.fromEntries([...tracked].map((name) => [name, inventory.count(bot, name)])) : null
   const skip = new Set()
   await sleep(150, signal)
   while (Date.now() - started < timeout) {
     checkAbort(signal)
-    if (item && inventory.count(bot, item) > before && !nearbyDrops(bot, center, radius, skip, item).length) return true
-    const drops = nearbyDrops(bot, center, radius, skip, item)
+    const increased = tracked && [...tracked].some((name) => inventory.count(bot, name) > before[name])
+    if (increased && !nearbyDrops(bot, center, radius, skip, allowed, item).length) return true
+    const drops = nearbyDrops(bot, center, radius, skip, allowed, item)
     if (!drops.length) {
-      if (Date.now() - started > wait) return item ? inventory.count(bot, item) > before : true
+      if (Date.now() - started > wait) return tracked ? [...tracked].some((name) => inventory.count(bot, name) > before[name]) : true
       await sleep(100, signal)
       continue
     }
@@ -381,18 +387,23 @@ async function pickupNear (bot, center, { signal, radius = 3, wait = 900, timeou
     }
     if (bot.entities[drop.id]) skip.add(drop.id) // still there: unreachable (or not ours to take)
   }
-  return item ? inventory.count(bot, item) > before : true
+  return tracked ? [...tracked].some((name) => inventory.count(bot, name) > before[name]) : true
 }
 
-function nearbyDrops (bot, center, radius, skip, want) {
+function nearbyDrops (bot, center, radius, skip, allowed, preferred) {
   // junk and surplus (cobblestone beyond what the agent keeps, saplings, tossed stuff) stay where they are
   const unwanted = (e) => {
     let name = null
     try { name = e.getDroppedItem?.()?.name ?? null } catch {}
-    return name !== want && inventory.unwanted(bot, name)
+    return name !== preferred && !allowed?.has(name) && inventory.unwanted(bot, name)
   }
   return Object.values(bot.entities)
-    .filter((e) => e.name === 'item' && !skip.has(e.id) && e.position.distanceTo(center) <= radius && !unwanted(e))
+    .filter((e) => {
+      if (e.name !== 'item' || skip.has(e.id) || !e.position || e.position.distanceTo(center) > radius) return false
+      let name = null
+      try { name = e.getDroppedItem?.()?.name ?? null } catch {}
+      return (!allowed || allowed.has(name)) && !unwanted(e)
+    })
     .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
 }
 
