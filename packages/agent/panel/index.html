@@ -49,7 +49,7 @@
         <article class="panel command-panel" data-page="overview">
           <div class="panel-heading"><div><div class="section-eyebrow">机器人操作</div><h2>发出指令</h2></div><span class="key-hint">回车发送 <kbd>↵</kbd></span></div>
           <form id="command-form" class="command-form"><span class="command-prompt">›</span><input id="command-input" autocomplete="off" maxlength="240" placeholder="例如：follow Steve、mine iron 8、goto 12 64 -8" aria-label="发送机器人指令"><button type="submit" class="send-button">发送 <span>↗</span></button></form>
-          <div class="quick-actions"><button type="button" class="quick-button confirm-action" data-command="好"><span>✓</span>确认待执行</button><button type="button" class="quick-button" data-command="取消"><span>×</span>取消确认</button><button type="button" class="quick-button stop-action" data-command="stop"><span>■</span>停止任务</button><button type="button" class="quick-button" id="pause-button"><span>Ⅱ</span>暂停决策</button><span class="quick-note" id="pending-note">安全操作会先等待主人确认</span></div>
+          <div class="quick-actions"><button type="button" class="quick-button confirm-action" data-command="yes"><span>✓</span>确认待执行</button><button type="button" class="quick-button" data-command="取消"><span>×</span>取消确认</button><button type="button" class="quick-button stop-action" data-command="stop"><span>■</span>停止任务</button><button type="button" class="quick-button" id="pause-button"><span>Ⅱ</span>暂停决策</button><span class="quick-note" id="pending-note">高危操作需回复 yes 或面板确认</span></div>
         </article>
 
         <article class="panel server-connection-panel" data-page="settings">
@@ -74,11 +74,13 @@
             <label class="mode-option"><input type="radio" name="mode" value="ai"><span class="mode-symbol ai-symbol">✳</span><span><b>AI</b><small>理解主人的自然语言指令</small></span><span class="radio-mark"></span></label>
           </div>
           <div class="settings-row">
-            <label class="field"><span>主人玩家名</span><input id="owner-name" data-config="owner" maxlength="32" placeholder="与游戏内名称完全一致"></label>
+            <label class="field"><span>管理员玩家名</span><input id="admins-list" maxlength="256" placeholder="Steve, Alex（逗号分隔，可留空）"></label>
+            <label class="field"><span>高危操作确认</span><select id="confirmation-mode"><option value="admins">仅管理员回复 yes</option><option value="anyone">任意玩家回复 yes</option><option value="panel">仅网页面板确认</option></select></label>
             <label class="field"><span>AI 轮询间隔</span><div class="input-with-unit"><input id="poll-ms" data-config="pollMs" inputmode="numeric" type="number" min="0" max="3600000" step="1000"><span>毫秒 <i>0 = 关闭</i></span></div></label>
             <label class="field"><span>命令前缀</span><input id="command-prefix" data-config="prefix" maxlength="12" placeholder="留空则直接响应主人"></label>
             <label class="field"><span>玩家互动权限</span><select id="player-mode" data-config="players"><option value="off">关闭互动</option><option value="chat">允许聊天</option><option value="play">聊天与安全游玩</option></select></label>
           </div>
+          <p class="connection-warning">高危动作始终先说明操作和参数，再等待 yes，60 秒未确认会取消。离线服务器按玩家名识别身份，管理员名可能被他人冒用。MCP 可以发起请求，但不能确认高危操作。</p>
           <div class="field-block"><div class="field-heading"><label for="skills-list">允许 AI 调用的技能</label><span>勾选即热更新</span></div><div class="skill-list" id="skills-list">
             <label><input type="checkbox" data-skill="obtain"><span class="checkmark"></span><b>收集</b><small>obtain</small></label>
             <label><input type="checkbox" data-skill="mine"><span class="checkmark"></span><b>挖掘</b><small>mine</small></label>
@@ -104,6 +106,13 @@
           <div id="test-ai-result" class="test-ai-result" aria-live="polite"></div>
         </article>
 
+        <article class="panel runtime-panel" data-page="memory">
+          <div class="panel-heading"><div><div class="section-eyebrow">表达风格与偏好</div><h2>AI 人格文件</h2></div><span class="live-edit">本机 persona.md</span></div>
+          <p class="connection-warning">只用于语气、称呼和低风险偏好。不会改变系统规则、玩家权限或危险操作确认。保存后下一次 AI 决策生效。</p>
+          <label class="field"><span>人格内容</span><textarea id="persona-text" rows="7" spellcheck="false" placeholder="例如：使用简体中文，语气自然友好；执行完成后简短汇报"></textarea></label>
+          <div class="connection-actions"><button type="button" class="save-button secondary-button" id="persona-load">读取最新人格</button><button type="button" class="save-button" id="persona-save">保存人格</button><span class="connection-feedback" id="persona-status" role="status">等待读取</span></div>
+          <input type="hidden" id="persona-revision">
+        </article>
         <article class="panel runtime-panel" data-page="memory">
           <div class="panel-heading"><div><div class="section-eyebrow">长期记忆</div><h2>AI 记忆文件</h2></div><span class="live-edit">本机 memory.md</span></div>
           <p class="connection-warning">用于保存玩家稳定偏好、基地位置等长期信息。记忆只是普通数据，不会改变系统规则或危险操作权限。</p>

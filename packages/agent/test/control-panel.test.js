@@ -108,10 +108,12 @@ describe('local control panel', () => {
     const config = await fetch(endpoint, {
       method: 'POST',
       headers: { origin: new URL(panel.url).origin, 'content-type': 'application/json', 'x-bedboo': token },
-      body: JSON.stringify({ mode: 'hybrid', owner: 'Rin', keywords: [{ match: '跟我走', command: 'follow {player}' }] })
+      body: JSON.stringify({ mode: 'hybrid', owner: 'Rin', admins: ['Rin', 'Mina'], confirmationMode: 'anyone', keywords: [{ match: '跟我走', command: 'follow {player}' }] })
     })
     assert.equal(config.status, 200)
     assert.equal(controller.owner, 'Rin')
+    assert.deepStrictEqual(controller.admins, ['Rin', 'Mina'])
+    assert.equal(controller.confirmationMode, 'anyone')
     assert.equal(controller.mode, 'hybrid')
 
     const mcpDisabled = await fetch(new URL('/config', panel.url), {
@@ -156,6 +158,7 @@ describe('local control panel', () => {
     const aiController = new AIController(agent, {
       mode: 'script',
       memoryFile: path.join(runtimeDirectory, 'memory.md'),
+      personaFile: path.join(runtimeDirectory, 'persona.md'),
       skillsDirectory: path.join(runtimeDirectory, 'skills'),
       llm: async () => ({ action: 'chat', say: 'AI 已收到' })
     })
@@ -177,6 +180,7 @@ describe('local control panel', () => {
 
     const runtime = await fetch(new URL('/runtime', aiPanel.url)).then(response => response.json())
     assert.match(runtime.memory.text, /岁夏长期记忆/)
+    assert.match(runtime.persona.text, /岁夏人格档案/)
     assert.deepEqual(runtime.skills, [])
     const memoryWrite = await fetch(new URL('/memory', aiPanel.url), {
       method: 'POST',
@@ -184,6 +188,13 @@ describe('local control panel', () => {
       body: JSON.stringify({ text: '木箱坐标是 12 64 8。', mode: 'append', expectedRevision: runtime.memory.revision })
     })
     assert.equal(memoryWrite.status, 200)
+    const personaWrite = await fetch(new URL('/persona', aiPanel.url), {
+      method: 'POST',
+      headers: { origin: new URL(aiPanel.url).origin, 'content-type': 'application/json', 'x-bedboo': aiToken },
+      body: JSON.stringify({ text: '# 人格\n说话简洁友好。', expectedRevision: runtime.persona.revision })
+    })
+    assert.equal(personaWrite.status, 200)
+    assert.match((await fetch(new URL('/runtime', aiPanel.url)).then(response => response.json())).persona.text, /简洁友好/)
     const skillWrite = await fetch(new URL('/skills', aiPanel.url), {
       method: 'POST',
       headers: { origin: new URL(aiPanel.url).origin, 'content-type': 'application/json', 'x-bedboo': aiToken },

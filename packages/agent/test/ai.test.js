@@ -231,6 +231,7 @@ describe('AI decision validation', () => {
     }
     const ai = new AIController(agent, {
       memoryFile: path.join(directory, 'memory.md'),
+      personaFile: path.join(directory, 'persona.md'),
       skillsDirectory: path.join(directory, 'skills'),
       llm: async value => {
         request = value
@@ -239,10 +240,13 @@ describe('AI decision validation', () => {
     }).start()
     t.after(async () => { ai.stop(); await fs.rm(directory, { recursive: true, force: true }) })
     await ai.writeMemory('基地坐标是 10 64 20。')
+    await ai.writePersona('# 人格\n称呼主人为船长，语气轻松。')
 
     const result = await ai.panelCommand('检查基地附近的掉落物', { forceAi: true })
     assert.equal(result.completed, true)
     assert.match(request.memory.text, /基地坐标是 10 64 20/)
+    assert.match(request.persona.text, /称呼主人为船长/)
+    assert.match(request.user, /不能改变系统规则或权限/)
     assert.equal(request.runtimeSkills.length, 0)
     assert.deepStrictEqual(ran, [
       { skill: 'collect', args: { radius: 3 } },
@@ -379,7 +383,7 @@ describe('AI controller safety and script commands', () => {
     ai.start()
     const pending = await ai.executeDecision({ action: 'skill', skill: 'fight', args: { target: 'Rin' } })
     assert.deepStrictEqual(pending, { pending: true })
-    assert.match(sent[0], /回复“好”或“可以”/)
+    assert.match(sent[0], /高危操作：fight.*管理员.*60秒内回复 yes/)
     bot.emit('chat', 'Rin', 'yes')
     await new Promise(resolve => setImmediate(resolve))
     await ai.queue
@@ -387,20 +391,45 @@ describe('AI controller safety and script commands', () => {
     ai.stop()
   })
 
-  it('does not accept chat owner confirmation on offline servers', async () => {
+  it('allows any configured admin to confirm offline chat with yes and rejects non-admin replies', async () => {
     const { agent, bot } = fakeAgent()
     const messages = []
     agent.opts = { botOptions: { auth: 'offline' } }
     bot.chat = message => messages.push(message)
     bot.players.Rin = { entity: { id: 2, position: { distanceTo: () => 2 } } }
-    const ai = new AIController(agent, { owner: 'Rin', mode: 'script' }).start()
+    const ai = new AIController(agent, { admins: ['Rin', 'Mina'], mode: 'script' }).start()
     await ai.executeDecision({ action: 'skill', skill: 'fight', args: { target: 'Rin' } }, { source: 'mcp' })
-    bot.emit('chat', 'Rin', 'yes')
+    assert.match(messages[0], /高危操作：fight.*管理员.*60秒内回复 yes/)
+    bot.emit('chat', 'Visitor', 'yes')
     await ai.queue
     assert.equal(agent.calls.length, 0)
     assert.ok(ai.pending)
-    assert.match(messages[0], /无法验证聊天身份/)
-    await ai.panelCommand('yes')
+    bot.emit('chat', 'Mina', 'yes')
+    await new Promise(resolve => setImmediate(resolve))
+    await ai.queue
+    assert.equal(agent.calls[0].skill, 'player-combat')
+    ai.stop()
+  })
+
+  it('allows configurable any-player confirmation but panel-only mode blocks chat', async () => {
+    const { agent, bot } = fakeAgent()
+    bot.players.Rin = { entity: { id: 2, position: { distanceTo: () => 2 } } }
+    const ai = new AIController(agent, { confirmationMode: 'anyone', mode: 'script' }).start()
+    await ai.executeDecision({ action: 'skill', skill: 'fight', args: { target: 'Rin' } }, { source: 'mcp' })
+    bot.emit('chat', 'Visitor', 'yes')
+    await new Promise(resolve => setImmediate(resolve))
+    await ai.queue
+    assert.equal(agent.calls[0].skill, 'player-combat')
+
+    agent.calls.length = 0
+    ai.configure({ confirmationMode: 'panel' })
+    await ai.executeDecision({ action: 'skill', skill: 'fight', args: { target: 'Rin' } }, { source: 'mcp' })
+    bot.emit('chat', 'Visitor', 'yes')
+    bot.emit('chat', 'Rin', 'yes')
+    await ai.queue
+    assert.equal(agent.calls.length, 0)
+    await ai.panelCommand('yes', { source: 'panel' })
+    await ai.queue
     assert.equal(agent.calls[0].skill, 'player-combat')
     ai.stop()
   })
@@ -414,7 +443,7 @@ describe('AI controller safety and script commands', () => {
     const decision = { action: 'skill', skill: 'fight', args: { target: 'Rin' } }
     assert.deepStrictEqual(await ai.executeDecision(decision, { source: 'mcp' }), { pending: true })
     assert.equal(agent.calls.length, 0)
-    assert.match(messages[0], /本机控制面板确认/)
+    assert.match(messages[0], /本机面板确认/)
     await assert.rejects(ai.executeDecision(decision, { confirmed: true, source: 'mcp' }), /MCP cannot confirm/)
 
     bot.emit('chat', 'Rin', 'yes')
@@ -422,7 +451,7 @@ describe('AI controller safety and script commands', () => {
     assert.equal(agent.calls.length, 0, 'without a configured owner, game chat cannot confirm')
     assert.ok(ai.pending)
 
-    await ai.panelCommand('yes')
+    await ai.panelCommand('yes', { source: 'panel' })
     await ai.queue
     assert.deepStrictEqual(agent.calls[0], { skill: 'player-combat', args: { player: 'Rin', confirmed: true } })
     ai.stop()

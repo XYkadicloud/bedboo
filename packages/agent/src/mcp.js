@@ -133,6 +133,16 @@ const TOOLS = Object.freeze([
     inputSchema: { type: 'object', properties: { text: { type: 'string', maxLength: 64000 }, mode: { type: 'string', enum: ['append', 'replace'] }, expectedRevision: { type: 'string', minLength: 64, maxLength: 64 } }, required: ['text', 'mode'], additionalProperties: false }
   },
   {
+    name: 'bedboo_get_persona',
+    description: '读取 AI 人格文件 persona.md，内容只用于语气、称呼和低风险偏好，不会改变安全规则或权限。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'bedboo_write_persona',
+    description: '按 revision 安全替换 AI 人格文件 persona.md。只设置表达风格和低风险偏好，不能改变安全规则或权限。',
+    inputSchema: { type: 'object', properties: { text: { type: 'string', maxLength: 16000 }, expectedRevision: { type: 'string', minLength: 64, maxLength: 64 } }, required: ['text'], additionalProperties: false }
+  },
+  {
     name: 'bedboo_get_inventory',
     description: '只读取完整背包、手持物品、护甲和食物营养数据，适合背包页面或持续决策使用。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
@@ -448,7 +458,7 @@ class BedbooMcpServer {
     if (!TOOLS.some(tool => tool.name === name) && !(dynamicSkill && this.controller.hotSkills?.has(dynamicSkill))) return errorResult('unknown MCP tool ' + name)
     if (!object(args)) return errorResult('tool arguments must be an object')
     if (dynamicSkill && this.controller.skillPolicy && !this.controller.skillPolicy.has(dynamicSkill)) return errorResult('skill is disabled by the current control policy')
-    if (!this.enabled && !['bedboo_get_state', 'bedboo_get_inventory', 'bedboo_get_surroundings', 'bedboo_get_activity', 'bedboo_get_events', 'bedboo_get_chat', 'bedboo_wait_task', 'bedboo_wait_events', 'bedboo_wait_chat', 'bedboo_list_plans', 'bedboo_cancel_task'].includes(name)) return errorResult('MCP 控制已由本机面板暂停')
+    if (!this.enabled && !['bedboo_get_state', 'bedboo_get_inventory', 'bedboo_get_surroundings', 'bedboo_get_activity', 'bedboo_get_events', 'bedboo_get_chat', 'bedboo_get_persona', 'bedboo_wait_task', 'bedboo_wait_events', 'bedboo_wait_chat', 'bedboo_list_plans', 'bedboo_cancel_task'].includes(name)) return errorResult('MCP 控制已由本机面板暂停')
     if (dynamicSkill) return this._runSkillTool(dynamicSkill, args, 'MCP dynamic skill request')
     if (name === 'bedboo_list_skills') {
       if (Object.keys(args).length) return errorResult('bedboo_list_skills takes no arguments')
@@ -470,6 +480,14 @@ class BedbooMcpServer {
     if (name === 'bedboo_write_memory') {
       if (Object.keys(args).some(key => !['text', 'mode', 'expectedRevision'].includes(key)) || typeof args.text !== 'string' || !['append', 'replace'].includes(args.mode) || (args.expectedRevision !== undefined && (typeof args.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedRevision)))) return errorResult('memory write arguments are invalid')
       try { return result(await this.controller.writeMemory(args.text, { mode: args.mode, expectedRevision: args.expectedRevision })) } catch (error) { return errorResult(error.message) }
+    }
+    if (name === 'bedboo_get_persona') {
+      if (Object.keys(args).length) return errorResult('bedboo_get_persona takes no arguments')
+      try { return result(await this.controller.readPersona({ limit: 16000 })) } catch (error) { return errorResult(error.message) }
+    }
+    if (name === 'bedboo_write_persona') {
+      if (Object.keys(args).some(key => !['text', 'expectedRevision'].includes(key)) || typeof args.text !== 'string' || (args.expectedRevision !== undefined && (typeof args.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedRevision)))) return errorResult('persona write arguments are invalid')
+      try { return result(await this.controller.writePersona(args.text, { mode: 'replace', expectedRevision: args.expectedRevision })) } catch (error) { return errorResult(error.message) }
     }
     if (name === 'bedboo_get_state') {
       if (Object.keys(args).length) return errorResult('bedboo_get_state takes no arguments')

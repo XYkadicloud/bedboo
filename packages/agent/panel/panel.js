@@ -122,7 +122,7 @@ function renderState (data) {
   const progressBar = $('#task-progress')
   progressBar.style.width = Number.isFinite(numericProgress) ? `${Math.max(0, Math.min(100, numericProgress))}%` : task ? '34%' : '0%'
   progressBar.classList.toggle('indeterminate', Boolean(task) && !Number.isFinite(numericProgress))
-  $('#pending-note').textContent = control.pending ? `待确认：${control.pending.skill}${control.pending.args ? ' · ' + JSON.stringify(control.pending.args) : ''}` : '安全操作会先等待主人确认'
+  $('#pending-note').textContent = control.pending ? `待确认：${control.pending.skill}${control.pending.args ? ' · ' + JSON.stringify(control.pending.args) : ''}` : '高危操作需管理员回复 yes 或面板确认'
   const pauseButton = $('#pause-button')
   const pauseIcon = document.createElement('span')
   pauseIcon.textContent = control.paused ? '▶' : 'Ⅱ'
@@ -620,7 +620,8 @@ function setInputValue (id, value, key) {
   if (input) input.value = value ?? ''
 }
 function renderControls (control) {
-  setInputValue('owner-name', control.owner ?? '', 'owner')
+  if (!dirty.has('admins')) $('#admins-list').value = (control.admins || (control.owner ? [control.owner] : [])).join(', ')
+  if (!dirty.has('confirmationMode')) $('#confirmation-mode').value = control.confirmationMode || 'admins'
   setInputValue('poll-ms', control.pollMs ?? 0, 'pollMs')
   setInputValue('command-prefix', control.prefix ?? '', 'prefix')
   setInputValue('base-url', control.baseUrl ?? '', 'baseUrl')
@@ -685,10 +686,14 @@ async function loadRuntimeEditor () {
     $('#memory-text').value = data.memory.text || ''
     $('#memory-revision').value = data.memory.revision
     $('#memory-status').textContent = data.memory.truncated ? '内容较长，只显示末尾部分' : `已读取 · ${data.memory.bytes} 字节`
+    $('#persona-text').value = data.persona.text || ''
+    $('#persona-revision').value = data.persona.revision
+    $('#persona-status').textContent = data.persona.truncated ? '内容较长，只显示末尾部分' : `已读取 · ${data.persona.bytes} 字节`
     renderRuntimeSkills(data.skills || [])
   } catch (error) {
     $('#memory-status').textContent = `读取失败 · ${error.message}`
-    notify('读取记忆或技能失败：' + error.message, 'error')
+    $('#persona-status').textContent = `读取失败 · ${error.message}`
+    notify('读取人格、记忆或技能失败：' + error.message, 'error')
   }
 }
 
@@ -703,6 +708,19 @@ $('#memory-save').addEventListener('click', async () => {
   } catch (error) {
     status.textContent = error.message
     notify('保存记忆失败：' + error.message, 'error')
+  }
+})
+$('#persona-load').addEventListener('click', loadRuntimeEditor)
+$('#persona-save').addEventListener('click', async () => {
+  const status = $('#persona-status')
+  try {
+    const result = await api('/persona', { text: $('#persona-text').value, expectedRevision: $('#persona-revision').value })
+    $('#persona-revision').value = result.revision
+    status.textContent = `已保存 · ${result.bytes} 字节${result.backup ? ' · 已创建备份' : ''}`
+    notify('AI 人格文件已保存')
+  } catch (error) {
+    status.textContent = error.message
+    notify('保存人格失败：' + error.message, 'error')
   }
 })
 $('#runtime-skill-save').addEventListener('click', async () => {
@@ -772,7 +790,8 @@ function collectConfig ({ includeApiKey = false } = {}) {
   if (!Array.isArray(keywords)) throw new Error('关键词规则必须是数组')
   for (const rule of keywords) if (!rule || typeof rule.match !== 'string' || typeof rule.command !== 'string') throw new Error('每条关键词规则需要 match 和 command 字段')
   const config = {
-    owner: $('#owner-name').value.trim(),
+    admins: $('#admins-list').value.split(',').map(name => name.trim()).filter(Boolean),
+    confirmationMode: $('#confirmation-mode').value,
     mode: $('input[name="mode"]:checked')?.value || 'script',
     pollMs: rawPoll,
     prefix: $('#command-prefix').value,
@@ -798,6 +817,8 @@ async function saveConfig ({ includeApiKey = false } = {}) {
     await api('/config', config)
     if (includeApiKey) $('#api-key').value = ''
     dirty.delete('mode')
+    dirty.delete('admins')
+    dirty.delete('confirmationMode')
     dirty.delete('pollMs')
     dirty.delete('prefix')
     dirty.delete('baseUrl')
@@ -906,6 +927,8 @@ for (const input of $$('[data-config]')) {
   input.addEventListener('input', () => changed(input.dataset.config))
   input.addEventListener('change', () => changed(input.dataset.config))
 }
+$('#admins-list').addEventListener('input', () => changed('admins'))
+$('#confirmation-mode').addEventListener('change', () => changed('confirmationMode'))
 $$('[data-skill]').forEach(input => input.addEventListener('change', () => changed('skills')))
 $('#inventory-search').addEventListener('input', () => renderInventory(inventorySnapshot, state?.self?.held))
 $('#inventory-sort').addEventListener('change', () => renderInventory(inventorySnapshot, state?.self?.held))

@@ -119,6 +119,8 @@ describe('MCP control bridge', () => {
       'bedboo_reload_skills',
       'bedboo_get_memory',
       'bedboo_write_memory',
+      'bedboo_get_persona',
+      'bedboo_write_persona',
       'bedboo_get_inventory',
       'bedboo_get_surroundings',
       'bedboo_get_activity',
@@ -180,6 +182,7 @@ describe('MCP control bridge', () => {
     }
     const controller = new AIController(agent, {
       memoryFile: path.join(directory, 'memory.md'),
+      personaFile: path.join(directory, 'persona.md'),
       skillsDirectory: path.join(directory, 'skills')
     }).start()
     const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
@@ -199,6 +202,11 @@ describe('MCP control bridge', () => {
     assert.equal(remembered.result.structuredContent.bytes > 0, true)
     const memory = await call(server, 72, 'bedboo_get_memory', { query: '基地箱子' })
     assert.match(memory.result.structuredContent.text, /10 64 20/)
+    const persona = await call(server, 721, 'bedboo_get_persona')
+    assert.match(persona.result.structuredContent.text, /岁夏人格档案/)
+    const updatedPersona = await call(server, 722, 'bedboo_write_persona', { text: '# 人格\n执行后简短汇报。', expectedRevision: persona.result.structuredContent.revision })
+    assert.equal(updatedPersona.result.structuredContent.bytes > 0, true)
+    assert.match((await call(server, 723, 'bedboo_get_persona')).result.structuredContent.text, /简短汇报/)
 
     const saved = await call(server, 73, 'bedboo_save_skill', {
       definition: {
@@ -613,6 +621,8 @@ describe('MCP control bridge', () => {
     assert.equal(badSkill.result.isError, true)
     const owner = await call(server, 3, 'bedboo_configure', { owner: 'Gemini' })
     assert.equal(owner.result.isError, true)
+    const admins = await call(server, 7, 'bedboo_configure', { admins: ['Rin'], confirmationMode: 'anyone' })
+    assert.equal(admins.result.isError, true)
     const slash = await call(server, 4, 'bedboo_send_command', { text: '/op Rin' })
     assert.equal(slash.result.isError, true)
     const yes = await call(server, 5, 'bedboo_send_command', { text: 'yes' })

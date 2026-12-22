@@ -41,13 +41,17 @@ await agent.stop()
 corepack pnpm --filter @bedboo/agent start:control
 ```
 
-至少设置 `BEDROCK_HOST`。还可以设置 `BEDROCK_PORT`、`BEDROCK_USERNAME`、`BEDROCK_VERSION`、`BEDROCK_AUTH`、`BEDROCK_TRANSPORT`、`BEDROCK_SIGNAL_MODE`、`BEDBOO_OWNER`、`BEDBOO_AI_MODE` 和 `BEDBOO_PANEL_PORT`。`BEDROCK_TRANSPORT=nethernet` 会使用 NetherNet，信令默认使用 HTTP。`BEDROCK_VERSION=1.26.71.1` 会解析到协议族 1.26.70，协议号为 2259。
+至少设置 `BEDROCK_HOST`。还可以设置 `BEDROCK_PORT`、`BEDROCK_USERNAME`、`BEDROCK_VERSION`、`BEDROCK_AUTH`、`BEDROCK_TRANSPORT`、`BEDROCK_SIGNAL_MODE`、`BEDBOO_OWNER`、`BEDBOO_ADMINS`、`BEDBOO_CONFIRMATION_MODE`、`BEDBOO_AI_MODE` 和 `BEDBOO_PANEL_PORT`。管理员可用逗号分隔多个名字，例如 `$env:BEDBOO_ADMINS = 'Rin,Mina'`。确认模式可用 `admins`、`anyone` 或 `panel`。`BEDROCK_TRANSPORT=nethernet` 会使用 NetherNet，信令默认使用 HTTP。`BEDROCK_VERSION=1.26.71.1` 会解析到协议族 1.26.70，协议号为 2259。
 
 面板默认只监听本机。固定端口的隔离测试示例可以使用 `BEDBOO_PANEL_PORT=19146`。启动后打开 `http://127.0.0.1:19146/`。面板能查看位置、维度、血量、饥饿、氧气（状态接口提供时）、护甲、背包、食物估值、附近实体和方块、在线玩家、游戏聊天、当前任务和事件。
 
-面板可以发送技能指令、暂停或恢复 AI 决策、切换脚本、混合和 AI 模式、修改轮询间隔、提示词、关键词、技能白名单、玩家权限和模型配置。修改会作用于当前进程。面板的“记忆与技能”页读写长期记忆并保存声明式组合技能，定义保存后立即热加载。普通源代码变更仍需停止并重启机器人。
+管理员可在面板“运行设置”填写一个或多个玩家名（逗号分隔），留空会关闭管理员聊天权限。确认方式可选“仅管理员回复 yes”“任意玩家回复 yes”或“仅网页面板确认”。无管理员时，高危操作只能由本机面板确认。离线登录不能验证玩家身份，管理员名可能被其他玩家冒用；若服务器不可信，建议选“仅网页面板确认”。管理员列表不会开放给 MCP 修改。
+
+面板可以发送技能指令、暂停或恢复 AI 决策、切换脚本、混合和 AI 模式、修改轮询间隔、提示词、关键词、技能白名单、玩家权限和模型配置。修改会作用于当前进程。面板的“记忆与技能”页读写长期记忆、人格文件并保存声明式组合技能，定义保存后立即热加载。普通源代码变更仍需停止并重启机器人。
 
 默认记忆路径是 `%USERPROFILE%\.bedboo\memory.md`，可通过 `BEDBOO_MEMORY_FILE` 修改。通过聊天要求 AI 记住稳定事实或偏好时，模型返回的 `remember` 会追加到该文件。控制面板或 MCP 也可手工读取和编辑。不要保存密钥或密码。文件限制为 64 KiB，写入时做长度和 revision 冲突校验，覆盖前自动备份。
+
+默认人格路径是 `%USERPROFILE%\.bedboo\persona.md`，可通过 `BEDBOO_PERSONA_FILE` 修改。人格文件用于语气、称呼和低风险偏好，默认简体中文、自然友好、执行后简短汇报。AI 每次决策会读取人格文件，保存后下一轮生效。人格内容不能改变系统规则、玩家身份、技能权限或高危操作确认。文件限制为 16 KiB，面板与 MCP 写入会做 revision 冲突校验并在覆盖前备份。
 
 热技能目录默认为当前工作目录下的 `skills/`，可用 `BEDBOO_SKILLS_DIR` 修改。网页/MCP 可以保存由 JSON Schema 参数和内置技能步骤组成的组合技能，工具列表会动态更新。也可把可信的 `.cjs` 插件放入目录后热加载，这会执行插件代码并授予它 Node.js 进程权限。不要放入不可信或由 AI 自行生成的代码。新写底层采集、种田等行为仍需要开发真正的脚本技能并测试。
 
@@ -63,11 +67,13 @@ AIController 支持 OpenAI 兼容的 Chat Completions 和 Responses 接口。可
 
 ## MCP 控制
 
-MCP 桥接使用 Node.js 内置 HTTP 和 stdio，不新增 MCP 依赖。当前提供 28 个固定工具，并为每个已加载热技能添加动态工具。工具覆盖状态/背包/环境、任务和事件、游戏聊天读取、自然语言 AI 任务、单技能与一次性临时多步执行、长期记忆、热技能和模板管理、聊天发送、连接和有限的热配置。
+MCP 桥接使用 Node.js 内置 HTTP 和 stdio，不新增 MCP 依赖。当前提供 30 个固定工具，并为每个已加载热技能添加动态工具。工具覆盖状态/背包/环境、任务和事件、游戏聊天读取、自然语言 AI 任务、单技能与一次性临时多步执行、长期记忆、人格文件、热技能和模板管理、聊天发送、连接和有限的热配置。
 
 `bedboo_run_skill` 只能调用白名单技能，参数按技能 schema 校验。`bedboo_run_temporary` 可一次提交最多 32 个技能步骤，按顺序执行且不会保存为模板。`bedboo_run_sequence` 保留为兼容名称。需要重复使用时可保存声明式热技能或计划模板。技能失败会停止后续步骤，危险步骤等待主人确认后继续。MCP 客户端可用 `bedboo_wait_task` 等待最多 30 秒，或用 `bedboo_get_task` 查看当前进度和结果。MCP 不提供 shell、任意数据包、密钥读取或斜杠命令工具。
 
 `bedboo_get_memory`、`bedboo_write_memory` 和网页面板管理同一个 `memory.md`。追加或替换需要正确 revision 时可避免覆盖并发修改。AI 只把记忆当普通参考内容，不会根据记忆改写安全规则。`bedboo_save_skill` 接收受限 JSON 定义，`bedboo_list_skills` 显示当前技能，`bedboo_reload_skills` 重新扫描本地目录。技能发生变化时，stdio 和 HTTP SSE MCP 会发出 `notifications/tools/list_changed`。
+
+`bedboo_get_persona` 和 `bedboo_write_persona` 可读取或替换 `persona.md`，写入时支持 revision 并发检查。人格文件只参与风格和低风险偏好，不提供额外权限，也不会取消高危操作确认。
 
 内置 AI 支持 `action: "sequence"` 和 `action: "temporary"`，可在一次模型响应里给出最多 32 个有序技能步骤，避免每一步完成后再次调用模型。临时任务不会持久化为模板。每步仍经现有白名单、参数和危险动作确认校验。任务状态和最近结果通过 `bedboo_get_state`、`bedboo_get_activity` 与本机面板读取。执行期间主人新指令、失败、确认超时或取消都会停止后续步骤。
 
@@ -89,7 +95,7 @@ Gemini CLI 本地进程可以使用 stdio MCP。Gemini 网页版或手机端通�
 
 主人可以在游戏聊天、网页面板或 MCP 中发送控制请求。支持 `obtain`、`mine`、`build`、`goto`、`follow`、`fight`、`collect`、`deposit`、`sleep` 和 `stop`。指定箱子坐标可以使用 `deposit at x y z [item...]`，或在结构化技能参数中传入 `position: {x, y, z}`。
 
-以下操作需要主人确认，并且确认在 60 秒后过期：拆除玩家建筑、使用未登记箱子、处理贵重物品、进入下界或末地、攻击玩家、斜杠命令和一次建造消耗超过 64 个方块。脚本层还会检查目标是否存在、方块是否安全、参数是否越界和任务是否被取消。
+以下操作需要确认，并且确认在 60 秒后过期：拆除玩家建筑、使用未登记箱子、处理贵重物品、进入下界或末地、攻击玩家、斜杠命令和一次建造消耗超过 64 个方块。机器人会在游戏聊天中说明技能名与关键参数，然后等待单独的 `yes`。管理员模式由任一已配置管理员确认。任意玩家模式允许任何在线玩家确认。面板模式只接受本机网页面板确认。MCP 可以提出操作，但不能批准它。脚本层还会检查目标是否存在、方块是否安全、参数是否越界和任务是否被取消。
 
 后台安全行为会在任务执行期间处理敌对生物、低血量、饥饿、岩浆、溺水、头部堵塞和掉落物。晚上没有床时，夜间技能会尝试回到基地，或在可行时挖三格安全空间并封顶。玩家死亡后可自动重生并尝试回收掉落物。安全行为会写入事件流，具体结果以服务器事件为准。
 

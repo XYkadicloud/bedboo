@@ -25,6 +25,8 @@ async function main () {
   })
   const controller = new AIController(agent, {
     owner: process.env.BEDBOO_OWNER || null,
+    admins: process.env.BEDBOO_ADMINS === undefined ? undefined : process.env.BEDBOO_ADMINS.split(',').map(name => name.trim()).filter(Boolean),
+    confirmationMode: process.env.BEDBOO_CONFIRMATION_MODE || 'admins',
     mode: process.env.BEDBOO_AI_MODE || (process.env.BEDBOO_AI_BASE_URL && process.env.BEDBOO_AI_MODEL ? 'hybrid' : 'script'),
     players: 'off',
     pollMs: 0

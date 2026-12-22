@@ -100,9 +100,10 @@ class ControlPanel {
     if (request.method === 'GET' && pathname === '/runtime') {
       await this.controller._hotSkillsReady
       const memory = await this.controller.readMemory({ limit: 65536 })
-      return json(response, 200, { memory, skills: this.controller.listRuntimeSkills() })
+      const persona = await this.controller.readPersona({ limit: 16384 })
+      return json(response, 200, { memory, persona, skills: this.controller.listRuntimeSkills() })
     }
-    if (request.method !== 'POST' || !['/command', '/config', '/test-ai', '/mcp', '/connection', '/task', '/memory', '/skills'].includes(pathname)) return json(response, 404, { error: '地址不存在' })
+    if (request.method !== 'POST' || !['/command', '/config', '/test-ai', '/mcp', '/connection', '/task', '/memory', '/persona', '/skills'].includes(pathname)) return json(response, 404, { error: '地址不存在' })
     if (request.headers['x-bedboo'] !== this.csrf) return json(response, 403, { error: '本机请求校验失败，请刷新页面' })
     if (!String(request.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return json(response, 415, { error: '需要 application/json' })
     const body = await this._readJson(request)
@@ -110,6 +111,10 @@ class ControlPanel {
     if (pathname === '/memory') {
       if (Object.keys(body).some(key => !['text', 'mode', 'expectedRevision'].includes(key)) || typeof body.text !== 'string' || !['append', 'replace'].includes(body.mode) || (body.expectedRevision !== undefined && (typeof body.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedRevision)))) return json(response, 400, { error: '记忆写入参数无效' })
       try { return json(response, 200, await this.controller.writeMemory(body.text, { mode: body.mode, expectedRevision: body.expectedRevision })) } catch (error) { return json(response, error.code === 'REVISION_CONFLICT' ? 409 : 400, { error: error.message }) }
+    }
+    if (pathname === '/persona') {
+      if (Object.keys(body).some(key => !['text', 'expectedRevision'].includes(key)) || typeof body.text !== 'string' || (body.expectedRevision !== undefined && (typeof body.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedRevision)))) return json(response, 400, { error: '人格文件写入参数无效' })
+      try { return json(response, 200, await this.controller.writePersona(body.text, { mode: 'replace', expectedRevision: body.expectedRevision })) } catch (error) { return json(response, error.code === 'REVISION_CONFLICT' ? 409 : 400, { error: error.message }) }
     }
     if (pathname === '/skills') {
       if (Object.keys(body).some(key => key !== 'definition') || !body.definition || typeof body.definition !== 'object' || Array.isArray(body.definition)) return json(response, 400, { error: '技能 definition 必须是 JSON 对象' })

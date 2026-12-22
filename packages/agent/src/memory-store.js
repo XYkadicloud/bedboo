@@ -28,11 +28,14 @@ function memorySearchTerms (query) {
 }
 
 class MemoryStore {
-  constructor (file, { maxBytes = MAX_BYTES } = {}) {
+  constructor (file, { maxBytes = MAX_BYTES, initialText = '# 岁夏长期记忆\n\n', sectionTitle = '记忆更新' } = {}) {
     if (typeof file !== 'string' || !file.trim()) throw new Error('memory file path is required')
     if (!Number.isInteger(maxBytes) || maxBytes < 1024 || maxBytes > MAX_BYTES) throw new Error('memory maxBytes must be 1024..65536')
     this.file = path.resolve(file)
     this.maxBytes = maxBytes
+    this.initialText = this._validateText(initialText, { allowEmpty: true })
+    if (typeof sectionTitle !== 'string' || !sectionTitle.trim() || sectionTitle.length > 80) throw new Error('sectionTitle must be non-empty text up to 80 characters')
+    this.sectionTitle = sectionTitle.trim()
     this._writeQueue = Promise.resolve()
   }
 
@@ -80,7 +83,7 @@ class MemoryStore {
   async ensure () {
     await fs.mkdir(path.dirname(this.file), { recursive: true })
     try {
-      await fs.writeFile(this.file, '# 岁夏长期记忆\n\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+      await fs.writeFile(this.file, this.initialText, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
       return true
     } catch (error) {
       if (error.code === 'EEXIST') return false
@@ -94,7 +97,7 @@ class MemoryStore {
       const current = await this._readText()
       const currentRevision = revisionOf(current)
       this._checkRevision(expectedRevision, currentRevision)
-      const section = `${current && !current.endsWith('\n') ? '\n' : ''}\n## ${new Date().toISOString()}\n\n${addition}\n`
+      const section = `${current && !current.endsWith('\n') ? '\n' : ''}\n## ${this.sectionTitle} · ${new Date().toISOString()}\n\n${addition}\n`
       return this._commit(current + section)
     })
   }
