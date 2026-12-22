@@ -246,6 +246,12 @@ h1 em { color: #c2f2ad; font-style: normal; }
 .skill-list input:checked + .checkmark::after { content: "✓"; }
 .skill-list b { font-size: 11px; font-weight: 600; }
 .skill-list small { padding-left: 2px; color: #839186; font-family: ui-monospace, Consolas, monospace; font-size: 10px; }
+.runtime-skill-row { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--soft); background: var(--panel-inset); }
+.runtime-skill-row input { margin-top: 4px; }
+.runtime-skill-row span { line-height: 1.5; }
+.runtime-panel .connection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.runtime-panel .connection-feedback { flex: 1; min-width: 180px; }
+.runtime-panel textarea { width: 100%; min-height: 120px; padding: 10px 11px; border: 1px solid #344239; border-radius: 8px; color: #cfddce; background: #0f1712; font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.55; resize: vertical; }
 .advanced-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
 .advanced-grid .field > span small { color: #8b9b8f; font-size: 10px; }
 .settings-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 17px; padding-top: 15px; border-top: 1px solid var(--border-soft); }
@@ -411,6 +417,7 @@ body[data-active-tab="inventory"] [data-page="inventory"],
 body[data-active-tab="nearby"] [data-page="nearby"],
 body[data-active-tab="events"] [data-page="events"],
 body[data-active-tab="settings"] [data-page="settings"] { display: block; }
+body[data-active-tab="memory"] [data-page="memory"] { display: block; }
 body[data-active-tab="overview"] .hero[data-page="overview"] { display: flex; }
 body[data-active-tab="overview"] .status-grid[data-page="overview"] { display: grid; }
 body[data-active-tab]:not([data-active-tab="overview"]) .control-layout { display: block; }

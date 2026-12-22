@@ -4,6 +4,9 @@ const { describe, it } = require('node:test')
 const assert = require('assert')
 const http = require('node:http')
 const { EventEmitter } = require('events')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
 const { validateDecision, parseModelText, AIController } = require('../src/ai')
 
 describe('AI decision validation', () => {
@@ -215,6 +218,136 @@ describe('AI decision validation', () => {
     await assert.rejects(ai.executeDecision(decision), /test path failure/)
     assert.deepStrictEqual(ran, ['collect'])
     assert.equal(ai.sequenceTask.status, 'failed')
+  })
+
+  it('provides persistent memory to the model and executes temporary steps without saving a plan', async t => {
+    const { agent } = fakeAgent()
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bedboo-ai-memory-'))
+    let request
+    const ran = []
+    agent.run = async (skill, args) => {
+      ran.push({ skill, args })
+      return { skill, args }
+    }
+    const ai = new AIController(agent, {
+      memoryFile: path.join(directory, 'memory.md'),
+      skillsDirectory: path.join(directory, 'skills'),
+      llm: async value => {
+        request = value
+        return { action: 'temporary', steps: [{ skill: 'collect', args: { radius: 3 } }, { skill: 'collect', args: { radius: 6 } }], reason: '按需捡取' }
+      }
+    }).start()
+    t.after(async () => { ai.stop(); await fs.rm(directory, { recursive: true, force: true }) })
+    await ai.writeMemory('基地坐标是 10 64 20。')
+
+    const result = await ai.panelCommand('检查基地附近的掉落物', { forceAi: true })
+    assert.equal(result.completed, true)
+    assert.match(request.memory.text, /基地坐标是 10 64 20/)
+    assert.equal(request.runtimeSkills.length, 0)
+    assert.deepStrictEqual(ran, [
+      { skill: 'collect', args: { radius: 3 } },
+      { skill: 'collect', args: { radius: 6 } }
+    ])
+    assert.equal((await ai.readMemory()).text.includes('## '), true)
+  })
+
+  it('executes a saved composite skill immediately and exposes its schema to the model', async t => {
+    const { agent } = fakeAgent()
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bedboo-ai-skills-'))
+    let request
+    const ran = []
+    agent.run = async (skill, args) => {
+      ran.push({ skill, args })
+      return { skill, args }
+    }
+    const ai = new AIController(agent, {
+      skillsDirectory: path.join(directory, 'skills'),
+      llm: async value => {
+        request = value
+        return { action: 'skill', skill: 'collect_radius', args: { radius: 5 }, reason: '调用已添加技能' }
+      }
+    }).start()
+    t.after(async () => { ai.stop(); await fs.rm(directory, { recursive: true, force: true }) })
+    await ai.saveRuntimeSkill({
+      name: 'collect_radius',
+      description: '按指定半径收集掉落物',
+      parameters: {
+        type: 'object',
+        properties: { radius: { type: 'integer', minimum: 1, maximum: 16 } },
+        required: ['radius'],
+        additionalProperties: false
+      },
+      steps: [{ skill: 'collect', args: { radius: { $param: 'radius' } } }]
+    })
+
+    const result = await ai.panelCommand('用五格范围捡东西', { forceAi: true })
+    assert.equal(result.completed, true)
+    assert.equal(request.runtimeSkills[0].name, 'collect_radius')
+    assert.deepStrictEqual(ran, [{ skill: 'collect', args: { radius: 5 } }])
+  })
+
+  it('lets the owner ask AI to save a declaration-only skill, then use it without restart', async t => {
+    const { agent } = fakeAgent()
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bedboo-ai-create-skill-'))
+    const ran = []
+    let calls = 0
+    agent.run = async (skill, args) => {
+      ran.push({ skill, args })
+      return { skill, args }
+    }
+    const ai = new AIController(agent, {
+      skillsDirectory: path.join(directory, 'skills'),
+      llm: async ({ command }) => {
+        calls++
+        if (command.includes('创建技能')) {
+          return {
+            action: 'save_skill',
+            definition: {
+              name: 'collect_small_area',
+              description: '收集小范围掉落物',
+              parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+              steps: [{ skill: 'collect', args: { radius: 4 } }]
+            },
+            reason: '将可复用步骤保存为组合技能'
+          }
+        }
+        return { action: 'skill', skill: 'collect_small_area', args: {}, reason: '使用刚保存的技能' }
+      }
+    }).start()
+    t.after(async () => { ai.stop(); await fs.rm(directory, { recursive: true, force: true }) })
+
+    const created = await ai.panelCommand('创建技能：以后说附近捡物时收集半径四格', { forceAi: true })
+    assert.equal(created.action, 'save_skill')
+    assert.equal(created.saved, true)
+    assert.equal(ai.hotSkills.has('collect_small_area'), true)
+
+    const used = await ai.panelCommand('附近捡物', { forceAi: true })
+    assert.equal(used.completed, true)
+    assert.deepStrictEqual(ran, [{ skill: 'collect', args: { radius: 4 } }])
+    assert.equal(calls, 2)
+
+    const denied = await ai.decide('owner-command', '创建技能：尝试越权', { sender: 'Visitor', actor: 'Visitor', playerLimited: true, source: 'chat' })
+    assert.equal(denied, null)
+    assert.equal(ai.hotSkills.has('collect_small_area'), true)
+  })
+
+  it('stores AI memory only after the owner explicitly asks it to remember', async t => {
+    const { agent } = fakeAgent()
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bedboo-ai-remember-'))
+    let response = { action: 'chat', say: '已记下', remember: '木箱在 12 64 8，存放木头。' }
+    const ai = new AIController(agent, {
+      memoryFile: path.join(directory, 'memory.md'),
+      skillsDirectory: path.join(directory, 'skills'),
+      llm: async () => response
+    }).start()
+    t.after(async () => { ai.stop(); await fs.rm(directory, { recursive: true, force: true }) })
+
+    await ai.panelCommand('记住木箱专门存木头', { forceAi: true })
+    assert.match((await ai.readMemory()).text, /木箱在 12 64 8/)
+
+    response = { action: 'chat', say: '好的', remember: '普通玩家内容不能写进长期记忆。' }
+    await ai.decide('player-command', '记住一些东西', { sender: 'Visitor', playerLimited: true, source: 'chat' })
+    assert.doesNotMatch((await ai.readMemory()).text, /普通玩家内容不能写进长期记忆/)
   })
 })
 

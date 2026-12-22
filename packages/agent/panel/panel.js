@@ -135,6 +135,32 @@ function renderState (data) {
   renderChat(data.chat || [])
   renderEvents(data.events || [])
   renderControls(control)
+  renderRuntimeSkills(control.runtimeSkills || [])
+}
+
+function renderRuntimeSkills (skills) {
+  const list = $('#runtime-skill-list')
+  const count = $('#runtime-skill-count')
+  if (!list || !count) return
+  count.textContent = `${skills.length} 个`
+  list.replaceChildren()
+  for (const skill of skills) {
+    const row = document.createElement('label')
+    row.className = 'runtime-skill-row'
+    const enabled = document.createElement('input')
+    enabled.type = 'checkbox'
+    enabled.checked = (state?.control?.skills || []).includes(skill.name)
+    enabled.addEventListener('change', () => {
+      const names = new Set(state?.control?.skills || [])
+      if (enabled.checked) names.add(skill.name)
+      else names.delete(skill.name)
+      api('/config', { skills: [...names] }).then(poll).catch(error => notify(error.message, 'error'))
+    })
+    const text = document.createElement('span')
+    text.textContent = `${skill.name} · ${skill.description} · ${skill.kind}${skill.dangerous ? ' · 需确认' : ''}`
+    row.append(enabled, text)
+    list.append(row)
+  }
 }
 
 function taskStatusLabel (status) {
@@ -653,6 +679,46 @@ async function pollTasks () {
   }
 }
 
+async function loadRuntimeEditor () {
+  try {
+    const data = await api('/runtime')
+    $('#memory-text').value = data.memory.text || ''
+    $('#memory-revision').value = data.memory.revision
+    $('#memory-status').textContent = data.memory.truncated ? '内容较长，只显示末尾部分' : `已读取 · ${data.memory.bytes} 字节`
+    renderRuntimeSkills(data.skills || [])
+  } catch (error) {
+    $('#memory-status').textContent = `读取失败 · ${error.message}`
+    notify('读取记忆或技能失败：' + error.message, 'error')
+  }
+}
+
+$('#memory-load').addEventListener('click', loadRuntimeEditor)
+$('#memory-save').addEventListener('click', async () => {
+  const status = $('#memory-status')
+  try {
+    const result = await api('/memory', { mode: 'replace', text: $('#memory-text').value, expectedRevision: $('#memory-revision').value })
+    $('#memory-revision').value = result.revision
+    status.textContent = `已保存 · ${result.bytes} 字节${result.backup ? ' · 已创建备份' : ''}`
+    notify('AI 长期记忆已保存')
+  } catch (error) {
+    status.textContent = error.message
+    notify('保存记忆失败：' + error.message, 'error')
+  }
+})
+$('#runtime-skill-save').addEventListener('click', async () => {
+  const status = $('#runtime-skill-status')
+  try {
+    const definition = JSON.parse($('#runtime-skill-json').value)
+    const result = await api('/skills', { definition })
+    status.textContent = `已热加载 · ${result.skill.name} · ${result.skill.kind}`
+    notify('技能已保存并热加载')
+    await poll()
+  } catch (error) {
+    status.textContent = error.message
+    notify('技能保存失败：' + error.message, 'error')
+  }
+})
+
 async function refreshMcpConnection () {
   const details = $('#mcp-connection')
   if (!details) return
@@ -855,7 +921,7 @@ for (const input of [$('#connection-host'), $('#connection-port'), $('#connectio
 }
 $('#poll-ms').addEventListener('blur', () => { dirty.delete('pollMs'); poll() })
 function setActiveTab (tab) {
-  const allowed = ['overview', 'inventory', 'nearby', 'events', 'settings']
+  const allowed = ['overview', 'inventory', 'nearby', 'events', 'settings', 'memory']
   const active = allowed.includes(tab) ? tab : 'overview'
   document.body.dataset.activeTab = active
   for (const button of $$('.tab-button')) {
@@ -864,6 +930,7 @@ function setActiveTab (tab) {
     button.setAttribute('aria-selected', String(selected))
   }
   try { window.localStorage.setItem('bedboo-panel-tab', active) } catch {}
+  if (active === 'memory') loadRuntimeEditor()
 }
 for (const button of $$('.tab-button')) button.addEventListener('click', () => setActiveTab(button.dataset.tab))
 setActiveTab((() => { try { return window.localStorage.getItem('bedboo-panel-tab') } catch { return 'overview' } })())

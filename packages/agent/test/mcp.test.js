@@ -97,9 +97,9 @@ function call (server, id, name, args = {}) {
 }
 
 async function until (predicate) {
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 1000; i++) {
     if (predicate()) return
-    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setTimeout(resolve, 1))
   }
   assert.fail('condition did not become true')
 }
@@ -114,6 +114,11 @@ describe('MCP control bridge', () => {
     const listed = await server.dispatch({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
     assert.deepEqual(listed.result.tools.map(tool => tool.name), [
       'bedboo_get_state',
+      'bedboo_list_skills',
+      'bedboo_save_skill',
+      'bedboo_reload_skills',
+      'bedboo_get_memory',
+      'bedboo_write_memory',
       'bedboo_get_inventory',
       'bedboo_get_surroundings',
       'bedboo_get_activity',
@@ -128,6 +133,7 @@ describe('MCP control bridge', () => {
       'bedboo_wait_chat',
       'bedboo_say',
       'bedboo_run_sequence',
+      'bedboo_run_temporary',
       'bedboo_list_plans',
       'bedboo_save_plan',
       'bedboo_run_plan',
@@ -153,6 +159,82 @@ describe('MCP control bridge', () => {
     assert.equal(config.result.structuredContent.configured, true)
     assert.equal(controller.calls.length, 1)
     await server.close()
+  })
+
+  it('exposes memory and runs a saved hot skill through the updated MCP tool list', async t => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'bedboo-mcp-runtime-'))
+    const bot = new EventEmitter()
+    bot.username = 'Bedboo'
+    bot.players = {}
+    bot.entities = {}
+    bot.inventory = { items: () => [], slots: [] }
+    bot.entity = { position: { distanceTo: () => 0 } }
+    bot.registry = { blocksByName: {}, itemsByName: {} }
+    const agent = new EventEmitter()
+    const ran = []
+    agent.bot = bot
+    agent.skills = Object.create(null)
+    agent.run = async (skill, args) => {
+      ran.push({ skill, args })
+      return { skill, args }
+    }
+    const controller = new AIController(agent, {
+      memoryFile: path.join(directory, 'memory.md'),
+      skillsDirectory: path.join(directory, 'skills')
+    }).start()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    await server.startHttp({ host: '127.0.0.1', port: 0 })
+    const stream = await fetch(server.url, { headers: { accept: 'text/event-stream', 'x-bedboo-mcp': 'test-token-123456789' } })
+    assert.equal(stream.status, 200)
+    const reader = stream.body.getReader()
+    await reader.read()
+    t.after(async () => {
+      await reader.cancel().catch(() => {})
+      await server.close()
+      controller.stop()
+      await rm(directory, { recursive: true, force: true })
+    })
+
+    const remembered = await call(server, 71, 'bedboo_write_memory', { text: '基地箱子在 10 64 20。', mode: 'append' })
+    assert.equal(remembered.result.structuredContent.bytes > 0, true)
+    const memory = await call(server, 72, 'bedboo_get_memory', { query: '基地箱子' })
+    assert.match(memory.result.structuredContent.text, /10 64 20/)
+
+    const saved = await call(server, 73, 'bedboo_save_skill', {
+      definition: {
+        name: 'collect_close',
+        description: '收集附近掉落物',
+        parameters: {
+          type: 'object',
+          properties: { radius: { type: 'integer', minimum: 1, maximum: 16 } },
+          required: ['radius'],
+          additionalProperties: false
+        },
+        steps: [{ skill: 'collect', args: { radius: { $param: 'radius' } } }]
+      }
+    })
+    assert.equal(saved.result.structuredContent.saved, true)
+    const notification = await reader.read()
+    assert.match(new TextDecoder().decode(notification.value), /notifications\/tools\/list_changed/)
+
+    const tools = await server.dispatch({ jsonrpc: '2.0', id: 74, method: 'tools/list', params: {} })
+    assert.ok(tools.result.tools.some(tool => tool.name === 'bedboo_skill_collect_close'))
+    const started = await call(server, 75, 'bedboo_skill_collect_close', { radius: 4 })
+    const taskId = started.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'succeeded')
+    assert.deepEqual(ran, [{ skill: 'collect', args: { radius: 4 } }])
+
+    controller.configure({ skills: ['collect'] })
+    await controller.reloadRuntimeSkills()
+    const disabledTools = await server.dispatch({ jsonrpc: '2.0', id: 76, method: 'tools/list', params: {} })
+    assert.equal(disabledTools.result.tools.some(tool => tool.name === 'bedboo_skill_collect_close'), false)
+    assert.ok(disabledTools.result.tools.find(tool => tool.name === 'bedboo_configure').inputSchema.properties.skills.items.enum.includes('collect_close'))
+    const disabledCall = await call(server, 77, 'bedboo_skill_collect_close', { radius: 4 })
+    assert.equal(disabledCall.result.isError, true)
+    const reenabled = await call(server, 79, 'bedboo_configure', { skills: ['collect', 'collect_close'] })
+    assert.equal(reenabled.result.structuredContent.configured, true)
+    const enabledTools = await server.dispatch({ jsonrpc: '2.0', id: 78, method: 'tools/list', params: {} })
+    assert.ok(enabledTools.result.tools.some(tool => tool.name === 'bedboo_skill_collect_close'))
   })
 
   it('runs sequence skills in order and stops at the first failed step', async () => {

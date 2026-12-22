@@ -38,14 +38,18 @@ await agent.stop()
 示例入口是 `examples/ai-control.js`。在仓库根目录运行：
 
 ```sh
-pnpm --filter @bedboo/agent start:control
+corepack pnpm --filter @bedboo/agent start:control
 ```
 
 至少设置 `BEDROCK_HOST`。还可以设置 `BEDROCK_PORT`、`BEDROCK_USERNAME`、`BEDROCK_VERSION`、`BEDROCK_AUTH`、`BEDROCK_TRANSPORT`、`BEDROCK_SIGNAL_MODE`、`BEDBOO_OWNER`、`BEDBOO_AI_MODE` 和 `BEDBOO_PANEL_PORT`。`BEDROCK_TRANSPORT=nethernet` 会使用 NetherNet，信令默认使用 HTTP。`BEDROCK_VERSION=1.26.71.1` 会解析到协议族 1.26.70，协议号为 2259。
 
 面板默认只监听本机。固定端口的隔离测试示例可以使用 `BEDBOO_PANEL_PORT=19146`。启动后打开 `http://127.0.0.1:19146/`。面板能查看位置、维度、血量、饥饿、氧气（状态接口提供时）、护甲、背包、食物估值、附近实体和方块、在线玩家、游戏聊天、当前任务和事件。
 
-面板可以发送技能指令、暂停或恢复 AI 决策、切换脚本、混合和 AI 模式、修改轮询间隔、提示词、关键词、技能白名单、玩家权限和模型配置。修改会作用于当前进程。面板不会重载或执行源代码，改代码后需要停止并重启机器人。
+面板可以发送技能指令、暂停或恢复 AI 决策、切换脚本、混合和 AI 模式、修改轮询间隔、提示词、关键词、技能白名单、玩家权限和模型配置。修改会作用于当前进程。面板的“记忆与技能”页读写长期记忆并保存声明式组合技能，定义保存后立即热加载。普通源代码变更仍需停止并重启机器人。
+
+默认记忆路径是 `%USERPROFILE%\.bedboo\memory.md`，可通过 `BEDBOO_MEMORY_FILE` 修改。通过聊天要求 AI 记住稳定事实或偏好时，模型返回的 `remember` 会追加到该文件。控制面板或 MCP 也可手工读取和编辑。不要保存密钥或密码。文件限制为 64 KiB，写入时做长度和 revision 冲突校验，覆盖前自动备份。
+
+热技能目录默认为当前工作目录下的 `skills/`，可用 `BEDBOO_SKILLS_DIR` 修改。网页/MCP 可以保存由 JSON Schema 参数和内置技能步骤组成的组合技能，工具列表会动态更新。也可把可信的 `.cjs` 插件放入目录后热加载，这会执行插件代码并授予它 Node.js 进程权限。不要放入不可信或由 AI 自行生成的代码。新写底层采集、种田等行为仍需要开发真正的脚本技能并测试。
 
 普通用户操作方法见[网页面板操作手册](panel/README.md)。
 
@@ -59,11 +63,13 @@ AIController 支持 OpenAI 兼容的 Chat Completions 和 Responses 接口。可
 
 ## MCP 控制
 
-MCP 桥接使用 Node.js 内置 HTTP 和 stdio，不新增 MCP 依赖。当前提供 22 个工具，覆盖状态/背包/环境、任务和事件、游戏聊天读取、自然语言 AI 任务、单技能与多步骤顺序执行、任务模板、聊天发送、连接和有限的热配置。
+MCP 桥接使用 Node.js 内置 HTTP 和 stdio，不新增 MCP 依赖。当前提供 28 个固定工具，并为每个已加载热技能添加动态工具。工具覆盖状态/背包/环境、任务和事件、游戏聊天读取、自然语言 AI 任务、单技能与一次性临时多步执行、长期记忆、热技能和模板管理、聊天发送、连接和有限的热配置。
 
-`bedboo_run_skill` 只能调用白名单技能，参数按技能 schema 校验。`bedboo_run_sequence` 可在一次 MCP 请求中提交最多 32 个技能步骤，逐步执行并返回一个 `taskId`。需要重复使用的步骤可以保存为任务模板。技能失败会停止后续步骤，危险步骤等待主人确认后继续。MCP 客户端可用 `bedboo_wait_task` 等待最多 30 秒，或用 `bedboo_get_task` 查看当前进度和结果。MCP 不提供 shell、源文件、任意数据包、密钥读取或斜杠命令工具。
+`bedboo_run_skill` 只能调用白名单技能，参数按技能 schema 校验。`bedboo_run_temporary` 可一次提交最多 32 个技能步骤，按顺序执行且不会保存为模板。`bedboo_run_sequence` 保留为兼容名称。需要重复使用时可保存声明式热技能或计划模板。技能失败会停止后续步骤，危险步骤等待主人确认后继续。MCP 客户端可用 `bedboo_wait_task` 等待最多 30 秒，或用 `bedboo_get_task` 查看当前进度和结果。MCP 不提供 shell、任意数据包、密钥读取或斜杠命令工具。
 
-内置 AI 也支持 `action: "sequence"`，可在一次模型响应里给出最多 32 个有序技能步骤，避免每一步完成后再次调用模型。每步仍经现有白名单、参数和危险动作确认校验。任务状态和最近结果通过 `bedboo_get_state`、`bedboo_get_activity` 与本机面板读取。执行期间主人新指令、失败、确认超时或取消都会停止后续步骤。
+`bedboo_get_memory`、`bedboo_write_memory` 和网页面板管理同一个 `memory.md`。追加或替换需要正确 revision 时可避免覆盖并发修改。AI 只把记忆当普通参考内容，不会根据记忆改写安全规则。`bedboo_save_skill` 接收受限 JSON 定义，`bedboo_list_skills` 显示当前技能，`bedboo_reload_skills` 重新扫描本地目录。技能发生变化时，stdio 和 HTTP SSE MCP 会发出 `notifications/tools/list_changed`。
+
+内置 AI 支持 `action: "sequence"` 和 `action: "temporary"`，可在一次模型响应里给出最多 32 个有序技能步骤，避免每一步完成后再次调用模型。临时任务不会持久化为模板。每步仍经现有白名单、参数和危险动作确认校验。任务状态和最近结果通过 `bedboo_get_state`、`bedboo_get_activity` 与本机面板读取。执行期间主人新指令、失败、确认超时或取消都会停止后续步骤。
 
 `bedboo_get_chat` 和 `bedboo_wait_chat` 可以读取进入机器人的游戏聊天消息，包括公开聊天和私聊。消息包含发送者、文本、频道、时间和独立递增游标。用 `bedboo_wait_chat` 长轮询等待新消息，减少频繁 MCP 请求。读取消息不会执行其中的命令，也不会赋予发言者主人权限；玩家控制仍受 `players` 设置和危险确认规则限制。外部 MCP 客户端收到消息后可根据自己的策略回复或调用受控技能。服务端不会主动把消息推送给外部模型，外部 AI 需调用等待工具。
 

@@ -8,7 +8,7 @@
 
 机器人进服、状态采集、MCP 服务和脚本执行都在同一个 Node.js 进程中。MCP 客户端通过受限工具读取状态和事件、提交文字指令、直接运行白名单技能、查询任务和取消任务。路径规划、挖掘、拾取、战斗、进食、存箱和避险由本地脚本完成。
 
-MCP 接口是控制边界，不是任意代码执行器。它不会执行 shell，读取源文件或密钥，发送斜杠命令，也不会让模型改写并加载 JavaScript。运行中的规则、提示词、关键词和技能开关可以热更新，源代码变更需要停止并重启进程。
+MCP 接口是控制边界，不是任意代码执行器。它不会执行 shell、读取源文件或密钥、发送斜杠命令，也不会接受 AI 提交的任意 JavaScript。运行中的规则、提示词、关键词和技能开关可以热更新，声明式技能由 JSON 参数 schema 和现有脚本步骤组成。底层脚本源代码变更需要停止并重启进程。
 
 ## HTTP MCP
 
@@ -23,14 +23,14 @@ $env:BEDBOO_PANEL_PORT = '19146'
 $env:BEDBOO_MCP_HTTP = '1'
 $env:BEDBOO_MCP_PORT = '19147'
 $env:BEDBOO_MCP_NO_AUTH = '1'
-pnpm --filter @bedboo/agent start:control
+corepack pnpm --filter @bedboo/agent start:control
 ```
 
 HTTP 服务只绑定 loopback 地址。MCP URL 是 `http://127.0.0.1:19147/mcp`，路径也可以由 `BEDBOO_MCP_PORT` 指定的端口改变。`BEDBOO_MCP_NO_AUTH=1` 关闭 Bearer token 校验，只建议在可信的单用户电脑上使用。免密模式下，本机任意进程都可能调用控制工具。不要把 19147 端口映射到局域网或互联网，也不要改成公共监听地址。
 
 不设置 `BEDBOO_MCP_NO_AUTH=1` 时，HTTP 客户端需要使用启动进程生成或配置的 Bearer token。本文不记录任何 token。面板的“MCP 工具”开关可以暂停或恢复控制调用，启动或停止 HTTP 传输则由“启动 MCP HTTP”按钮完成。面板启动 HTTP 时沿用 `BEDBOO_MCP_PORT` 作为默认端口。
 
-HTTP 请求使用 JSON-RPC，必须是 POST，`Content-Type` 需要是 `application/json`，`Accept` 需要同时包含 `application/json` 和 `text/event-stream`。服务当前同时接受 `/mcp` 和根路径 `/`，对外使用 `/mcp`。
+HTTP 请求使用 JSON-RPC，POST 请求的 `Content-Type` 需要是 `application/json`，`Accept` 需要同时包含 `application/json` 和 `text/event-stream`。服务当前同时接受 `/mcp` 和根路径 `/`，对外使用 `/mcp`。GET `/mcp` 可建立 SSE 事件流，技能列表变化时服务会向已连接客户端发送 `notifications/tools/list_changed`。这让已经运行的 MCP 客户端可以重新读取最新工具列表。
 
 ## stdio MCP
 
@@ -41,6 +41,18 @@ Gemini CLI 的本地进程可以使用 stdio MCP。配置格式和文件位置�
 Gemini 网页版或手机端通常通过 HTTPS 和 OAuth 访问服务，不能直接访问这台电脑的 `127.0.0.1`。这与 Gemini CLI 的本地子进程模式不同。豆包或其他客户端只有在支持本机自定义 HTTP connector，并能访问 `http://127.0.0.1:<port>/mcp` 时，才能使用本机 HTTP MCP。客户端是否支持该连接方式需要单独确认，MCP 服务端不能替客户端提供网络穿透。
 
 ## 工具
+
+固定工具和热技能数量会变化，下面按能力分类说明。当前有 28 个固定工具。`tools/list` 还会为每个已加载技能生成一个 `bedboo_skill_<技能名>` 入口。
+
+| 工具 | 作用 |
+|---|---|
+| `bedboo_list_skills` | 查看内置技能和当前热加载技能 |
+| `bedboo_save_skill` | 保存 JSON 声明式组合技能，保存后即刻生效 |
+| `bedboo_reload_skills` | 重新扫描 `BEDBOO_SKILLS_DIR` 指向的本机技能目录 |
+| `bedboo_get_memory` | 按内容或关键词查看长期记忆 |
+| `bedboo_write_memory` | 追加或按 revision 替换长期记忆 |
+| `bedboo_run_temporary` | 一次提交最多 32 步临时技能组合，不保存为模板 |
+| `bedboo_skill_<name>` | 直接调用一个当前已加载的热技能 |
 
 | 工具 | 作用 |
 |---|---|
@@ -55,7 +67,7 @@ Gemini 网页版或手机端通常通过 HTTPS 和 OAuth 访问服务，不能�
 | `bedboo_send_command` | 通过 AIController 的文字命令入口发送主人指令 |
 | `bedboo_ask_ai` | 强制把自然语言任务交给已配置的内置 AI 模型理解并执行，不依赖当前模式 |
 | `bedboo_say` | 单独发送游戏聊天，不会取消正在执行的技能 |
-| `bedboo_run_sequence` | 一次提交最多 32 个白名单技能，按顺序执行并返回一个 taskId |
+| `bedboo_run_sequence` | 兼容入口，一次提交最多 32 个技能步骤，按顺序执行并返回一个 taskId |
 | `bedboo_list_plans` | 读取本机保存的任务模板 |
 | `bedboo_save_plan` | 保存或更新一组已校验的技能步骤 |
 | `bedboo_run_plan` | 执行已保存模板并跟踪每一步 |
@@ -67,7 +79,13 @@ Gemini 网页版或手机端通常通过 HTTPS 和 OAuth 访问服务，不能�
 | `bedboo_cancel_task` | 取消当前运行的 MCP 任务或撤销待确认危险动作 |
 | `bedboo_connect` | 停止当前技能并连接指定的基岩版服务器 |
 
-允许的结构化技能是 `obtain`、`mine`、`build`、`follow`、`goto`、`fight`、`collect`、`deposit`、`sleep` 和 `stop`。参数会检查类型、坐标范围、数量范围和额外字段。存箱可以传入 `position: {x, y, z}`，目标必须是已加载的箱子、陷阱箱或木桶。
+允许的内置结构化技能是 `obtain`、`mine`、`build`、`follow`、`goto`、`fight`、`collect`、`deposit`、`sleep` 和 `stop`。参数会检查类型、坐标范围、数量范围和额外字段。存箱可以传入 `position: {x, y, z}`，目标必须是已加载的箱子、陷阱箱或木桶。热技能可以由 AI 根据已发布的 schema 调用，但只能组合现有内置技能。
+
+热技能保存为 JSON 到 `BEDBOO_SKILLS_DIR` 指向的目录。默认是 Node 进程当前工作目录的 `skills/`。例如，在服务器启动后可通过网页“记忆与技能”页或 `bedboo_save_skill` 创建“收附近木头并存入指定箱子”组合技能，之后立刻出现在 `tools/list` 和 AI 的提示中。AI 可以自行选择是否使用已开放工具，不能创建或运行未审核的 JavaScript。
+
+可信的本地 `.cjs` 插件也能放入该目录并通过文件监听或 `bedboo_reload_skills` 热加载。它运行在主进程中，拥有与机器人相同的 Node.js 权限，并会默认标记为危险技能。只应由管理员部署可信插件。此入口不是 AI 安全沙箱。
+
+记忆文件默认位于 `%USERPROFILE%\.bedboo\memory.md`，也可通过 `BEDBOO_MEMORY_FILE` 修改。网页和 MCP 共用这份文件。主人也可以明确说“记住这个箱子专门存木头”，模型按需返回 `remember` 内容并追加保存。MCP 或网页直接修改会携带 revision，若另一处同时修改则返回冲突，要求重新读取后再保存。写入有大小上限和修改前备份。密钥、令牌和密码不能写入记忆。
 
 `bedboo_run_skill`、`bedboo_send_command`、`bedboo_ask_ai` 和 `bedboo_say` 会返回 `taskId`。长任务可用 `bedboo_wait_task` 等待结束，也可用 `bedboo_get_task` 读取当前状态。等待上限为 30 秒，超时会返回当时的状态并设置 `timedOut=true`。`accepted`、`running` 和 `pending_confirmation` 仍表示任务未结束。
 
@@ -89,7 +107,7 @@ HTTP MCP 与 stdio MCP 都通过同一组 `tools/list` 和 `tools/call` 暴露�
 
 ## 多指令顺序执行
 
-需要连续执行多步时，用一次 `bedboo_run_sequence` 提交 `steps` 数组。每步包含白名单 `skill` 和该技能的 `args`，最多 32 步。`stop` 只能放在最后一步。服务端会先校验整组步骤，再按顺序执行。调用只返回一个 `taskId`，客户端用 `bedboo_wait_task` 或 `bedboo_get_task` 查看当前步骤、进度和结果，避免每个动作都单独往返调用 MCP。
+需要连续执行多步时，用一次 `bedboo_run_temporary` 提交 `steps` 数组。每步包含白名单或已加载热技能的 `skill` 和该技能的 `args`，最多 32 步。`stop` 只能放在最后一步。服务端会先校验整组步骤，再按顺序执行。调用只返回一个 `taskId`，客户端用 `bedboo_wait_task` 或 `bedboo_get_task` 查看当前步骤、进度和结果，避免每个动作都单独往返调用 MCP。该任务不会被保存，重新使用需要再次提交。`bedboo_run_sequence` 是同功能兼容入口。
 
 任务模板可以用 `bedboo_save_plan` 保存，下次用 `bedboo_run_plan` 启动。模板保存在 `BEDBOO_MCP_PLAN_FILE` 指向的 JSON 文件中，默认是用户目录下的 `.bedboo/plans.json`。一个 MCP 服务同一时间只运行一个有序序列。
 

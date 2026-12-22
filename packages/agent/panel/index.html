@@ -24,6 +24,7 @@
     <button type="button" class="tab-button" data-tab="nearby">周边地图</button>
     <button type="button" class="tab-button" data-tab="events">事件任务</button>
     <button type="button" class="tab-button" data-tab="settings">设置控制</button>
+    <button type="button" class="tab-button" data-tab="memory">记忆与技能</button>
   </nav>
 
   <main id="top">
@@ -101,6 +102,19 @@
           <div class="settings-footer"><span id="model-status"><span class="status-led"></span>正在读取 AI 配置</span><div class="settings-actions"><label class="mcp-toggle" title="需要启动 MCP 传输后才能启用工具"><input id="mcp-enabled" type="checkbox" data-config="mcpEnabled"><span class="checkmark"></span><span>MCP 工具 <small id="mcp-status">检查传输状态…</small></span></label><button type="button" id="mcp-transport" class="save-button secondary-button">启动 MCP HTTP</button><button type="button" id="test-ai" class="save-button secondary-button">测试 AI</button><button type="button" id="save-config" class="save-button">应用设置 <span>→</span></button></div></div>
           <details id="mcp-connection" class="mcp-connection" hidden><summary>本机 MCP 连接信息</summary><div><span>地址</span><code id="mcp-url"></code></div><div><span id="mcp-auth-label">Bearer token</span><code id="mcp-token"></code></div><button type="button" id="mcp-copy" class="save-button secondary-button">复制连接信息</button></details>
           <div id="test-ai-result" class="test-ai-result" aria-live="polite"></div>
+        </article>
+
+        <article class="panel runtime-panel" data-page="memory">
+          <div class="panel-heading"><div><div class="section-eyebrow">长期记忆</div><h2>AI 记忆文件</h2></div><span class="live-edit">本机 memory.md</span></div>
+          <p class="connection-warning">用于保存玩家稳定偏好、基地位置等长期信息。记忆只是普通数据，不会改变系统规则或危险操作权限。</p>
+          <label class="field"><span>记忆内容</span><textarea id="memory-text" rows="8" spellcheck="false" placeholder="读取记忆文件后在这里编辑"></textarea></label>
+          <div class="connection-actions"><button type="button" class="save-button secondary-button" id="memory-load">读取最新内容</button><button type="button" class="save-button" id="memory-save">保存记忆</button><span class="connection-feedback" id="memory-status" role="status">等待读取</span></div>
+          <input type="hidden" id="memory-revision">
+          <div class="field-block"><div class="field-heading"><label for="runtime-skill-json">热添加声明式技能</label><span>保存即生效，无需重启</span></div>
+            <label class="field"><span>技能 JSON（只组合现有内置技能，不执行 JS 代码）</span><textarea id="runtime-skill-json" rows="12" spellcheck="false"></textarea></label>
+            <div class="connection-actions"><button type="button" class="save-button" id="runtime-skill-save">保存并热加载</button><span class="connection-feedback" id="runtime-skill-status" role="status">未提交修改</span></div>
+          </div>
+          <div class="field-block"><div class="field-heading"><label>已加载技能</label><span id="runtime-skill-count">0 个</span></div><div class="skill-list" id="runtime-skill-list"></div></div>
         </article>
 
         <article class="panel environment-panel" data-page="nearby"><div class="panel-heading"><div><div class="section-eyebrow">周围环境</div><h2>周边地图</h2></div><span class="environment-count" id="environment-count">等待数据</span></div><canvas id="minimap" class="minimap" width="640" height="360" aria-label="机器人周边小地图"></canvas><div class="map-legend"><span><i class="legend-self"></i>机器人</span><span><i class="legend-player"></i>玩家</span><span><i class="legend-entity"></i>实体</span><span><i class="legend-block"></i>方块</span></div><div class="environment-list" id="environment-list"><div class="empty-state">等待附近实体与方块数据</div></div><p class="data-limit-note">地图范围约 16 格，方块范围约 8 格。危险实体会用红色标记。</p></article>

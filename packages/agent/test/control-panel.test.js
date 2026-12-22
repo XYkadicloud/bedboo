@@ -3,6 +3,9 @@
 const { describe, it } = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('events')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
 const { AIController } = require('../src/ai')
 const { ControlPanel } = require('../src/control-panel')
 const { createMcpServer } = require('../src/mcp')
@@ -149,11 +152,17 @@ describe('local control panel', () => {
     })
     assert.equal(sent.status, 200)
     assert.deepEqual(messages, ['面板联通'])
-    const aiController = new AIController(agent, { mode: 'script', llm: async () => ({ action: 'chat', say: 'AI 已收到' }) })
+    const runtimeDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'bedboo-panel-runtime-'))
+    const aiController = new AIController(agent, {
+      mode: 'script',
+      memoryFile: path.join(runtimeDirectory, 'memory.md'),
+      skillsDirectory: path.join(runtimeDirectory, 'skills'),
+      llm: async () => ({ action: 'chat', say: 'AI 已收到' })
+    })
     aiController.start()
     const aiPanel = new ControlPanel(aiController)
     await aiPanel.start()
-    t.after(async () => { aiController.stop(); await aiPanel.close() })
+    t.after(async () => { aiController.stop(); await aiPanel.close(); await fs.rm(runtimeDirectory, { recursive: true, force: true }) })
     const aiHtml = await fetch(aiPanel.url).then(response => response.text())
     const aiToken = aiHtml.match(/data-control-token="([a-f0-9]{48})"/)[1]
     const aiResult = await fetch(new URL('/command', aiPanel.url), {
@@ -165,6 +174,30 @@ describe('local control panel', () => {
     await aiController.queue
     assert.equal(messages.at(-1), 'AI 已收到')
     assert.deepEqual(aiController.panelState().conversation.slice(-2).map(item => [item.who, item.text]), [['网页面板', '你在吗？'], ['Bedboo', 'AI 已收到']])
+
+    const runtime = await fetch(new URL('/runtime', aiPanel.url)).then(response => response.json())
+    assert.match(runtime.memory.text, /岁夏长期记忆/)
+    assert.deepEqual(runtime.skills, [])
+    const memoryWrite = await fetch(new URL('/memory', aiPanel.url), {
+      method: 'POST',
+      headers: { origin: new URL(aiPanel.url).origin, 'content-type': 'application/json', 'x-bedboo': aiToken },
+      body: JSON.stringify({ text: '木箱坐标是 12 64 8。', mode: 'append', expectedRevision: runtime.memory.revision })
+    })
+    assert.equal(memoryWrite.status, 200)
+    const skillWrite = await fetch(new URL('/skills', aiPanel.url), {
+      method: 'POST',
+      headers: { origin: new URL(aiPanel.url).origin, 'content-type': 'application/json', 'x-bedboo': aiToken },
+      body: JSON.stringify({
+        definition: {
+          name: 'collect_radius',
+          description: '按半径捡取掉落物',
+          parameters: { type: 'object', properties: { radius: { type: 'integer', minimum: 1, maximum: 16 } }, required: ['radius'], additionalProperties: false },
+          steps: [{ skill: 'collect', args: { radius: { $param: 'radius' } } }]
+        }
+      })
+    })
+    assert.equal(skillWrite.status, 200)
+    assert.equal((await fetch(new URL('/runtime', aiPanel.url)).then(response => response.json())).skills[0].name, 'collect_radius')
   })
 
   it('exposes ordered MCP tasks to the panel and cancels through the local token', async t => {

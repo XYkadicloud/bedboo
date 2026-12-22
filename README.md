@@ -87,9 +87,21 @@ pnpm install
 
 `@bedboo/agent` 将决策和执行分开。脚本技能负责寻路、采集、挖掘、建造、战斗、拾取、存箱、进食、夜间避险和死亡恢复。AIController 读取状态快照后选择白名单技能，参数经过校验后才会执行。
 
+AI 记忆写在 `%USERPROFILE%\.bedboo\memory.md`，可用 `BEDBOO_MEMORY_FILE` 改位置。主人明确说“记住……”时，AI 可以保存事实或偏好，控制面板和 MCP 也能读取或编辑。记忆不会覆盖系统规则，写入会做大小限制、版本冲突检查和修改前备份。
+
+主人明确要求“新建技能”时，内置 AI 可生成受限的声明式组合技能并立即热加载。它只能组合现有内置技能，不能自行写入或执行任意代码。技能保存到运行目录的 `skills/` 文件夹后，AI 和 MCP 都可以调用。MCP 或网页端也能保存同样的技能定义。可信本机 `.cjs` 插件也能热加载，但拥有 Node.js 进程权限，不能把 AI 生成的任意代码当作安全插件。新写底层行为或改执行器仍需改代码、测试和重启。
+
+AI 可以一次输出最多 32 步的一次性临时任务，例如先跟随玩家、移动到指定坐标、捡物后存箱。临时任务执行后不会自动保存成技能。MCP 客户端还可以提交自然语言任务、查询任务和事件，或自行持续读取状态并下发下一项操作。
+
 默认脚本模式不调用模型。混合模式优先处理固定指令和关键词，无法匹配的主人指令再交给模型。AI 模式可以处理自然语言，也可以按 `pollMs` 进行定时决策。模式、轮询间隔、提示词、关键词、技能开关和玩家权限可以在机器人保持连接时从网页面板热更新。面板不会重载或执行任意源代码。
 
 网页面板只绑定本机回环地址。普通用户请看[网页面板操作手册](packages/agent/panel/README.md)。MCP 的工具、任务状态和客户端限制请看[MCP 控制说明](packages/agent/MCP.md)。
+
+Windows PowerShell 如果提示 `pnpm` 无法识别，可以改用 Corepack：
+
+```powershell
+corepack pnpm --filter @bedboo/agent start:control
+```
 
 兼容 `SKILL.md` 的 AI 可加载[岁夏 Minecraft 控制技能](packages/agent/skills/minecraft-bedrock-control/SKILL.md)。MCP 无人值守与自定义技能的现状和设计路线见[MCP 自主运行规划](packages/agent/MCP_AUTONOMY_PLAN.md)。
 

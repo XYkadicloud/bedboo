@@ -17,7 +17,7 @@ $env:BEDBOO_PANEL_PORT = '19146'
 $env:BEDBOO_MCP_HTTP = '1'
 $env:BEDBOO_MCP_PORT = '19147'
 $env:BEDBOO_MCP_NO_AUTH = '1'
-pnpm --filter @bedboo/agent start:control
+corepack pnpm --filter @bedboo/agent start:control
 ```
 
 Node.js 版本需符合仓库根目录 `package.json` 中的要求。启动成功后，在这台电脑的浏览器打开 <http://127.0.0.1:19146/>。若地址打不开，先看 PowerShell 窗口中的启动错误，并确认没有另一个程序占用 19146。不要重复启动第二个机器人进程。
@@ -64,7 +64,29 @@ MCP 客户端可以使用 `bedboo_run_sequence` 一次提交 1 到 32 个技能�
 
 要配置模型，在模型服务地址、模型名称、协议和 API 密钥处填写服务提供方给出的信息，再点“应用设置”。支持 OpenAI 兼容的 Chat Completions 和 Responses。`自动判断` 会在地址以 `/responses` 结尾时选择 Responses，否则使用 Chat Completions。点“测试 AI”会发起一次模型请求，可能产生一次用量。密钥输入框不会显示已有密钥，输入新密钥后应用会清空输入框。密钥只保存在运行中的进程内存，关闭机器人后需重新设置。
 
-系统提示词、技能开关、关键词规则和部分设置修改后会在当前运行中生效。改动 JavaScript 源文件不会由面板自动载入，必须停止并重启机器人。不要编辑正在执行的脚本文件来尝试热改。
+系统提示词、技能开关、关键词规则和部分设置修改后会在当前运行中生效。改动普通 JavaScript 源文件不会由面板自动载入，必须停止并重启机器人。不要编辑正在执行的脚本文件来尝试热改。
+
+“记忆与技能”页面用于编辑 AI 长期记忆和保存可热加载的声明式技能。记忆默认存到 `%USERPROFILE%\.bedboo\memory.md`，可通过 `BEDBOO_MEMORY_FILE` 改路径。读取和保存会携带 revision，遇到并发修改时请重新读取后再保存。每次覆盖都会先生成带时间戳备份。主人可以告诉 AI“记住基地木箱坐标是……”，也可以直接编辑记忆文件；不要放入 API 密钥、令牌或密码。
+
+热技能只组合已有内置技能，支持参数占位引用。保存后无需重启，AI 提示词和 MCP 工具列表会更新。示例：
+
+```json
+{
+  "name": "collect_radius",
+  "description": "按指定半径收集掉落物",
+  "parameters": {
+    "type": "object",
+    "properties": { "radius": { "type": "integer", "minimum": 1, "maximum": 16 } },
+    "required": ["radius"],
+    "additionalProperties": false
+  },
+  "steps": [
+    { "skill": "collect", "args": { "radius": { "$param": "radius" } } }
+  ]
+}
+```
+
+AI 还能按要求组装最多 32 步的一次性临时任务。这些步骤会经过同一套技能、参数和危险操作检查，运行后不保存为新技能。需要创建新的底层 Minecraft 行为时仍要写脚本技能并测试。可信 `.cjs` 插件可以放在 `BEDBOO_SKILLS_DIR` 目录中热加载，但插件代码拥有完整的 Node.js 进程权限，面板不会执行 AI 生成的任意代码。
 
 ## 游戏内聊天和玩家权限
 
