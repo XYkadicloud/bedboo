@@ -4,6 +4,9 @@ const $ = (selector, root = document) => root.querySelector(selector)
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)]
 const SKILLS = ['obtain', 'mine', 'build', 'follow', 'goto', 'fight', 'collect', 'deposit', 'sleep', 'stop']
 const eventNames = { start: '连接成功', 'task-start': '任务开始', mine: '挖掘方块', craft: '合成物品', smelt: '熔炼完成', place: '放置方块', pickup: '捡起物品', obtained: '获得物品', 'task-end': '任务结束', 'task-error': '任务出错', hurt: '受到伤害', death: '机器人死亡', respawned: '已重生', recover: '开始捡回物品', recovered: '物品回收结束', stuck: '检测到卡住', unstuck: '开始脱困', 'unstuck-done': '脱困结束', safety: '安全行为', log: '执行记录', kicked: '被服务器踢出', end: '连接结束', tossed: '整理背包', maintain: '补充食物', 'decision-error': 'AI 决策失败', 'confirmation-needed': '等待主人确认', configured: '控制设置已更新', paused: 'AI 已暂停', resumed: 'AI 已恢复' }
+const itemNamesZh = {
+  oak_log: '橡木原木', spruce_log: '云杉原木', birch_log: '白桦原木', jungle_log: '丛林原木', acacia_log: '金合欢原木', dark_oak_log: '深色橡木原木', cherry_log: '樱花原木', oak_planks: '橡木木板', cobblestone: '圆石', stone: '石头', dirt: '泥土', grass_block: '草方块', sand: '沙子', gravel: '沙砾', coal: '煤炭', raw_iron: '粗铁', iron_ingot: '铁锭', raw_gold: '粗金', gold_ingot: '金锭', diamond: '钻石', emerald: '绿宝石', redstone: '红石', lapis_lazuli: '青金石', copper_ingot: '铜锭', stick: '木棍', crafting_table: '工作台', furnace: '熔炉', chest: '箱子', barrel: '木桶', torch: '火把', bread: '面包', apple: '苹果', cooked_beef: '熟牛肉', cooked_porkchop: '熟猪排', cooked_chicken: '熟鸡肉', water_bucket: '水桶', lava_bucket: '岩浆桶', iron_pickaxe: '铁镐', diamond_pickaxe: '钻石镐', iron_sword: '铁剑', diamond_sword: '钻石剑', shield: '盾牌', bed: '床'
+}
 let state = null
 let sending = false
 let configTimer = null
@@ -11,11 +14,16 @@ let lastEventsKey = ''
 let lastChatKey = ''
 let inventorySnapshot = {}
 let eventSnapshot = []
+let taskSnapshot = []
 let mcpConnectionLoaded = false
+let connectionSnapshot = null
 const dirty = new Set()
 
 function escapeText (value) { return String(value ?? '') }
-function shortName (value) { return String(value ?? '').replace(/^(minecraft:|bedboo:)/, '').replaceAll('_', ' ') || '—' }
+function shortName (value) {
+  const id = String(value ?? '').replace(/^(minecraft:|bedboo:)/, '')
+  return itemNamesZh[id] || id.replaceAll('_', ' ') || '—'
+}
 function clock (value) {
   const time = typeof value === 'number' ? value : Date.parse(value)
   if (!Number.isFinite(time)) return '--:--'
@@ -89,9 +97,11 @@ function renderState (data) {
   $('#held').textContent = shortName(self.held || '空手')
   $('#held-side').textContent = shortName(self.held || '空手')
   $('#server-version').textContent = self.version || (self.connected === false ? '连接已断开' : 'BEDROCK · LOCAL')
+  renderConnection(control.connection)
   renderWorldTime(data.time || {})
-  $('#connection-text').textContent = control.paused ? 'AI 决策已暂停' : control.busy ? '正在执行任务' : '机器人已连接'
-  $('#connection-dot').classList.toggle('offline', self.connected === false)
+  const connection = control.connection || {}
+  $('#connection-text').textContent = connection.switching ? '正在切换服务器' : connection.online === false ? '机器人未连接' : control.paused ? 'AI 决策已暂停' : control.busy ? '正在执行任务' : '机器人已连接'
+  $('#connection-dot').classList.toggle('offline', self.connected === false || connection.online === false)
   renderMode(control)
   const task = data.task
   $('#hero-task').textContent = task ? `正在执行 · ${task.skill || task.name || '任务'}` : '待命 · 等待新指令'
@@ -125,6 +135,113 @@ function renderState (data) {
   renderChat(data.chat || [])
   renderEvents(data.events || [])
   renderControls(control)
+}
+
+function taskStatusLabel (status) {
+  return ({ accepted: '已接收', running: '执行中', pending_confirmation: '等待确认', cancelling: '取消中', succeeded: '已完成', failed: '失败', cancelled: '已取消' })[status] || status || '未知'
+}
+
+function renderSequenceTasks (tasks) {
+  taskSnapshot = Array.isArray(tasks) ? tasks : []
+  const sequenceTasks = taskSnapshot.filter(task => task?.kind === 'sequence' || task?.kind === 'plan')
+  const active = [...sequenceTasks].reverse().find(task => !['succeeded', 'failed', 'cancelled'].includes(task.status)) || sequenceTasks.at(-1)
+  const status = $('#sequence-status')
+  const current = $('#sequence-current')
+  const stepsHost = $('#sequence-steps')
+  const cancel = $('#cancel-sequence')
+  if (!status || !current || !stepsHost || !cancel) return
+  stepsHost.replaceChildren()
+  if (!active) {
+    status.textContent = '暂无顺序任务'
+    current.textContent = '一次提交的多条技能会在这里按顺序显示'
+    cancel.disabled = true
+    cancel.dataset.taskId = ''
+    return
+  }
+  const step = active.currentStep
+  const total = Number(active.args?.stepCount || active.stepResults?.length || step?.total || 0)
+  const sequenceName = active.name || active.args?.name
+  const prefix = sequenceName ? `计划「${sequenceName}」` : '顺序任务'
+  status.textContent = `${prefix} · ${taskStatusLabel(active.status)}${total ? ` · ${total} 步` : ''}`
+  current.textContent = step
+    ? `第 ${step.index} / ${step.total} 步：${step.skill} · ${JSON.stringify(step.args || {})}`
+    : active.error ? `失败：${active.error}` : active.status === 'succeeded' ? '全部步骤已完成' : '等待开始'
+  cancel.disabled = ['succeeded', 'failed', 'cancelled'].includes(active.status)
+  cancel.dataset.taskId = active.taskId || ''
+  const resultByIndex = new Map((active.stepResults || []).map(item => [item.index, item]))
+  const count = Math.max(total, Number(step?.total) || 0, resultByIndex.size)
+  for (let index = 1; index <= count; index++) {
+    const node = document.createElement('div')
+    const result = resultByIndex.get(index)
+    const isCurrent = Number(step?.index) === index && !['succeeded', 'failed', 'cancelled'].includes(active.status)
+    node.className = `sequence-step ${result ? 'done' : isCurrent ? 'current' : ''}`
+    const label = result ? '完成' : isCurrent ? '执行中' : index === 1 && active.status === 'accepted' ? '等待' : '未开始'
+    node.textContent = `${index}. ${result?.skill || (isCurrent ? step.skill : '—')} · ${label}`
+    if (result?.result?.error) node.title = result.result.error
+    stepsHost.append(node)
+  }
+}
+
+function renderConnection (connection) {
+  if (!connection || typeof connection !== 'object') return
+  connectionSnapshot = connection
+  const host = $('#connection-host')
+  const port = $('#connection-port')
+  const version = $('#connection-version')
+  const transport = $('#connection-transport')
+  if (!dirty.has('connection-host')) host.value = connection.host ?? ''
+  if (!dirty.has('connection-port')) port.value = connection.port ?? ''
+  if (!dirty.has('connection-version')) version.value = connection.version ?? ''
+  if (!dirty.has('connection-transport') && connection.transport) transport.value = connection.transport
+  const switching = connection.switching === true
+  const online = connection.online === true
+  const chip = $('#connection-state-chip')
+  chip.textContent = switching ? '正在切换' : online ? '已连接' : '未连接'
+  chip.className = `connection-state-chip ${switching ? 'switching' : online ? 'online' : 'offline'}`
+  const current = [connection.host, connection.port, connection.version, connection.transport].filter(value => value !== undefined && value !== null && value !== '').join(' · ')
+  $('#connection-current').textContent = current ? `当前连接：${current}` : '当前连接：未配置'
+  const feedback = $('#connection-feedback')
+  if (connection.error) {
+    feedback.textContent = `连接错误：${connection.error}`
+    feedback.className = 'connection-feedback error'
+  } else if (switching) {
+    feedback.textContent = '正在等待目标服务器完成登录…'
+    feedback.className = 'connection-feedback switching'
+  } else {
+    feedback.textContent = online ? '连接正常' : '当前处于离线状态'
+    feedback.className = `connection-feedback ${online ? 'success' : ''}`
+  }
+  $('#connect-server').disabled = switching
+  $('#reconnect-server').disabled = switching || !current
+}
+
+function validateConnectionForm () {
+  const host = $('#connection-host').value.trim()
+  const port = Number($('#connection-port').value)
+  const version = $('#connection-version').value.trim()
+  const transport = $('#connection-transport').value
+  if (!host || host.length > 253 || /[\s/\\]/.test(host)) throw new Error('服务器地址不能为空，且不能包含空格或斜杠')
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须是 1 到 65535 的整数')
+  if (!version || version.length > 32 || /[\r\n]/.test(version)) throw new Error('Bedrock 版本不能为空或包含换行')
+  if (!['raknet', 'nethernet', 'bedd'].includes(transport)) throw new Error('传输方式无效')
+  return { host, port, version, transport }
+}
+
+async function changeConnection (payload, button) {
+  button.disabled = true
+  $('#connection-feedback').textContent = payload.action === 'reconnect' ? '正在重连当前服务器…' : '正在切换服务器…'
+  $('#connection-feedback').className = 'connection-feedback switching'
+  try {
+    const result = await api('/connection', payload)
+    for (const key of ['connection-host', 'connection-port', 'connection-version', 'connection-transport']) dirty.delete(key)
+    if (result.connection) renderConnection(result.connection)
+    notify(payload.action === 'reconnect' ? '重连请求已完成' : '服务器切换已完成')
+    await poll()
+  } catch (error) {
+    $('#connection-feedback').textContent = `连接失败：${error.message}`
+    $('#connection-feedback').className = 'connection-feedback error'
+    notify(`服务器连接失败：${error.message}`, 'error')
+  } finally { button.disabled = false }
 }
 
 function renderWorldTime (time) {
@@ -165,6 +282,7 @@ function renderEnvironment (surroundings) {
   const host = $('#environment-list')
   const entities = Array.isArray(surroundings.entities) ? surroundings.entities : []
   const blocks = Array.isArray(surroundings.blocks) ? surroundings.blocks : []
+  renderMinimap(surroundings)
   const rows = [
     ...entities.map(entity => ({ kind: 'entity', name: entity.type || entity.name || '未知实体', distance: entity.distance, position: entity.position, hostile: entity.hostile === true })),
     ...blocks.map(block => ({ kind: 'block', name: block.type || block.name || '未知方块', distance: block.distance, position: block.position, hostile: false }))
@@ -199,6 +317,73 @@ function renderEnvironment (surroundings) {
     distance.textContent = distanceText
     row.append(icon, content, distance)
     host.append(row)
+  }
+}
+
+function renderMinimap (surroundings) {
+  const canvas = $('#minimap')
+  if (!canvas) return
+  const context = canvas.getContext?.('2d')
+  if (!context) return
+  const width = canvas.width
+  const height = canvas.height
+  context.clearRect(0, 0, width, height)
+  context.fillStyle = '#0d1512'
+  context.fillRect(0, 0, width, height)
+  context.strokeStyle = '#25372d'
+  context.lineWidth = 1
+  for (let i = 1; i < 8; i++) {
+    const x = width * i / 8
+    const y = height * i / 8
+    context.beginPath(); context.moveTo(x, 0); context.lineTo(x, height); context.stroke()
+    context.beginPath(); context.moveTo(0, y); context.lineTo(width, y); context.stroke()
+  }
+  context.strokeStyle = '#496c4f'
+  context.beginPath(); context.moveTo(width / 2, 0); context.lineTo(width / 2, height); context.stroke()
+  context.beginPath(); context.moveTo(0, height / 2); context.lineTo(width, height / 2); context.stroke()
+  const center = { x: width / 2, y: height / 2 }
+  const scale = Math.min(width, height) / 38
+  const drawPoint = (x, y, color, label) => {
+    context.fillStyle = color
+    context.beginPath(); context.arc(x, y, label === '岁' ? 7 : 5, 0, Math.PI * 2); context.fill()
+    context.fillStyle = '#d9e7dc'
+    context.font = 'bold 12px sans-serif'
+    context.textAlign = 'center'
+    context.fillText(label, x, y - 10)
+  }
+  drawPoint(center.x, center.y, '#a9e99e', '岁')
+  const entities = Array.isArray(surroundings.entities) ? surroundings.entities : []
+  entities.forEach(entity => {
+    const point = mapPoint(entity.position, origin, center, scale)
+    if (!point) return
+    drawPoint(point.x, point.y, entity.hostile ? '#e58d7c' : '#d0b375', entity.hostile ? '怪' : '生')
+  })
+  const blocks = Array.isArray(surroundings.blocks) ? surroundings.blocks : []
+  const origin = state?.self?.position
+  blocks.forEach(block => {
+    const p = block.position
+    if (!p || !origin) return
+    const dx = Number(p.x) - Number(origin.x)
+    const dz = Number(p.z) - Number(origin.z)
+    if (!Number.isFinite(dx) || !Number.isFinite(dz)) return
+    drawPoint(center.x + Math.max(-17, Math.min(17, dx)) * scale, center.y + Math.max(-17, Math.min(17, dz)) * scale, '#77b5d8', '方')
+  })
+  const players = Array.isArray(state?.players) ? state.players : []
+  players.forEach(player => {
+    const point = mapPoint(player.position, origin, center, scale)
+    if (!point) return
+    drawPoint(point.x, point.y, '#c790e8', String(player.name || '人').slice(0, 1))
+  })
+}
+
+function mapPoint (position, origin, center, scale) {
+  if (!position || !origin) return null
+  const dx = Number(position.x) - Number(origin.x)
+  const dz = Number(position.z) - Number(origin.z)
+  if (!Number.isFinite(dx) || !Number.isFinite(dz)) return null
+  return {
+    x: center.x + Math.max(-17, Math.min(17, dx)) * scale,
+    y: center.y + Math.max(-17, Math.min(17, dz)) * scale
   }
 }
 
@@ -329,7 +514,7 @@ function renderChat (messages) {
   }
   for (const item of tail) {
     const row = document.createElement('div')
-    row.className = 'chat-line'
+    row.className = `chat-line ${item.direction === 'out' ? 'chat-out' : 'chat-in'}`
     const who = document.createElement('b')
     who.textContent = item.who || '服务器'
     const content = document.createElement('span')
@@ -414,6 +599,7 @@ function renderControls (control) {
   setInputValue('command-prefix', control.prefix ?? '', 'prefix')
   setInputValue('base-url', control.baseUrl ?? '', 'baseUrl')
   setInputValue('model-name', control.model ?? '', 'model')
+  setInputValue('api-protocol', control.apiProtocol ?? 'auto', 'apiProtocol')
   setInputValue('player-mode', control.players ?? 'off', 'players')
   setInputValue('keyword-rules', JSON.stringify(control.keywords || [], null, 2), 'keywords')
   setInputValue('system-prompt', control.systemPrompt || '', 'systemPrompt')
@@ -447,6 +633,7 @@ async function poll () {
   try {
     const data = await api('/state')
     renderState(data)
+    await pollTasks()
     $('#connection-dot').classList.remove('offline')
     $('#connection-text').textContent = data.control?.paused ? 'AI 决策已暂停' : '机器人已连接'
   } catch (error) {
@@ -457,15 +644,26 @@ async function poll () {
   }
 }
 
+async function pollTasks () {
+  try {
+    const data = await api('/tasks')
+    renderSequenceTasks(data.tasks)
+  } catch {
+    renderSequenceTasks([])
+  }
+}
+
 async function refreshMcpConnection () {
   const details = $('#mcp-connection')
   if (!details) return
   const status = await api('/mcp', { action: 'status' })
   mcpConnectionLoaded = true
-  const visible = status.running && typeof status.token === 'string'
+  const visible = status.running && typeof status.url === 'string'
   details.hidden = !visible
   $('#mcp-url').textContent = visible ? status.url : ''
-  $('#mcp-token').textContent = visible ? status.token : ''
+  const noAuth = status.noAuth === true
+  $('#mcp-auth-label').textContent = noAuth ? '认证' : 'Bearer token'
+  $('#mcp-token').textContent = visible ? noAuth ? '免密（仅本机）' : status.token : ''
 }
 
 $('#mcp-transport').addEventListener('click', async () => {
@@ -481,19 +679,21 @@ $('#mcp-transport').addEventListener('click', async () => {
   } catch (error) { notify(`MCP 设置失败：${error.message}`, 'error') } finally { button.disabled = false }
 })
 $('#mcp-copy').addEventListener('click', async () => {
-  const text = `${$('#mcp-url').textContent}\nBearer ${$('#mcp-token').textContent}`
+  const authLabel = $('#mcp-auth-label').textContent
+  const auth = authLabel === 'Bearer token' ? `\nBearer ${$('#mcp-token').textContent}` : `\n${$('#mcp-token').textContent}`
+  const text = `${$('#mcp-url').textContent}${auth}`
   try {
     await navigator.clipboard.writeText(text)
     notify('MCP 地址和令牌已复制')
   } catch { notify('无法访问剪贴板，请手动复制', 'error') }
 })
 
-async function sendCommand (text) {
+async function sendCommand (text, { forceAi = false } = {}) {
   if (!text.trim() || sending) return
   sending = true
   try {
-    await api('/command', { text: text.trim() })
-    notify('指令已发送')
+    await api('/command', { text: text.trim(), ...(forceAi ? { forceAi: true } : {}) })
+    notify(forceAi ? '已交给 AI 处理' : '指令已发送')
     await poll()
   } catch (error) { notify(`发送失败：${error.message}`, 'error') } finally { sending = false }
 }
@@ -512,6 +712,7 @@ function collectConfig ({ includeApiKey = false } = {}) {
     prefix: $('#command-prefix').value,
     baseUrl: $('#base-url').value.trim(),
     model: $('#model-name').value.trim(),
+    apiProtocol: $('#api-protocol').value,
     players: $('#player-mode').value,
     keywords,
     systemPrompt: $('#system-prompt').value,
@@ -574,8 +775,26 @@ $('#chat-form').addEventListener('submit', event => {
   input.value = ''
   sendCommand(`chat ${value}`)
 })
+$('#chat-ai-button').addEventListener('click', () => {
+  const input = $('#chat-input')
+  const value = input.value.trim()
+  if (!value) return notify('请先写下要问 AI 的内容', 'error')
+  input.value = ''
+  sendCommand(value, { forceAi: true })
+})
 $('#refresh-button').addEventListener('click', poll)
 $('#save-config').addEventListener('click', () => saveConfig({ includeApiKey: true }))
+$('#connect-server').addEventListener('click', () => {
+  try {
+    const connection = validateConnectionForm()
+    if (!window.confirm('切换服务器会断开当前连接并取消正在执行的任务。确定继续吗？')) return
+    changeConnection({ action: 'connect', ...connection }, $('#connect-server'))
+  } catch (error) { notify(error.message, 'error') }
+})
+$('#reconnect-server').addEventListener('click', () => {
+  if (!window.confirm('将重连当前服务器，当前任务可能会中断。确定继续吗？')) return
+  changeConnection({ action: 'reconnect' }, $('#reconnect-server'))
+})
 $('#test-ai').addEventListener('click', async () => {
   const button = $('#test-ai')
   const result = $('#test-ai-result')
@@ -598,6 +817,22 @@ $('#follow-button').addEventListener('click', () => {
   if (player) sendCommand(`follow "${player.replaceAll('"', '')}"`)
   else notify('请先选择一位玩家', 'error')
 })
+$('#cancel-sequence').addEventListener('click', async () => {
+  const button = $('#cancel-sequence')
+  const taskId = button.dataset.taskId
+  if (!taskId || button.disabled) return
+  if (!window.confirm('确定取消当前顺序任务吗？已完成的步骤不会回滚。')) return
+  button.disabled = true
+  try {
+    await api('/task', { action: 'cancel', taskId })
+    notify('顺序任务已请求取消')
+    await pollTasks()
+  } catch (error) {
+    notify(`取消失败：${error.message}`, 'error')
+  } finally {
+    await pollTasks()
+  }
+})
 $('input[name="mode"]').closest('.mode-option').parentElement.addEventListener('change', event => {
   if (event.target.matches('input[name="mode"]')) { changed('mode'); clearTimeout(configTimer); configTimer = setTimeout(saveConfig, 100) }
 })
@@ -614,7 +849,24 @@ $('#api-key').addEventListener('input', () => {
   dirty.add('apiKey')
   $('#unsaved-dot').hidden = false
 })
+for (const input of [$('#connection-host'), $('#connection-port'), $('#connection-version'), $('#connection-transport')]) {
+  input.addEventListener('input', () => { dirty.add(input.id); renderConnection(connectionSnapshot || {}) })
+  input.addEventListener('change', () => { dirty.add(input.id); renderConnection(connectionSnapshot || {}) })
+}
 $('#poll-ms').addEventListener('blur', () => { dirty.delete('pollMs'); poll() })
+function setActiveTab (tab) {
+  const allowed = ['overview', 'inventory', 'nearby', 'events', 'settings']
+  const active = allowed.includes(tab) ? tab : 'overview'
+  document.body.dataset.activeTab = active
+  for (const button of $$('.tab-button')) {
+    const selected = button.dataset.tab === active
+    button.classList.toggle('active', selected)
+    button.setAttribute('aria-selected', String(selected))
+  }
+  try { window.localStorage.setItem('bedboo-panel-tab', active) } catch {}
+}
+for (const button of $$('.tab-button')) button.addEventListener('click', () => setActiveTab(button.dataset.tab))
+setActiveTab((() => { try { return window.localStorage.getItem('bedboo-panel-tab') } catch { return 'overview' } })())
 window.addEventListener('focus', poll)
 poll()
 setInterval(poll, 1500)

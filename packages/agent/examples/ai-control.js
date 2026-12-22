@@ -1,7 +1,7 @@
 'use strict'
 
 const path = require('node:path')
-const { Agent, AIController, ControlPanel, createMcpServer } = require('@bedboo/agent')
+const { Agent, AIController, ControlPanel, createMcpServer } = require('..')
 const { createEventLog } = require('../src/event-log')
 
 async function main () {
@@ -13,14 +13,19 @@ async function main () {
     host,
     port,
     username: process.env.BEDROCK_USERNAME || '岁夏',
-    botOptions: { version: process.env.BEDROCK_VERSION || '1.26.70' },
+    botOptions: {
+      version: process.env.BEDROCK_VERSION || '1.26.70',
+      auth: process.env.BEDROCK_AUTH || 'offline',
+      ...(process.env.BEDROCK_TRANSPORT ? { transport: process.env.BEDROCK_TRANSPORT } : {}),
+      ...(process.env.BEDROCK_TRANSPORT === 'nethernet' ? { nethernet: { signalling: process.env.BEDROCK_SIGNAL_MODE || 'http' } } : {})
+    },
     safety: true,
     autoEat: true,
     recoverItems: true
   })
   const controller = new AIController(agent, {
     owner: process.env.BEDBOO_OWNER || null,
-    mode: 'script',
+    mode: process.env.BEDBOO_AI_MODE || (process.env.BEDBOO_AI_BASE_URL && process.env.BEDBOO_AI_MODEL ? 'hybrid' : 'script'),
     players: 'off',
     pollMs: 0
   }).start()
@@ -37,11 +42,15 @@ async function main () {
     })
   }
   const mcpStdio = process.env.BEDBOO_MCP_STDIO === '1'
-  const mcp = createMcpServer(controller, { token: process.env.BEDBOO_MCP_TOKEN })
+  const mcpPort = Number(process.env.BEDBOO_MCP_PORT || 0)
+  const mcp = createMcpServer(controller, {
+    token: process.env.BEDBOO_MCP_TOKEN,
+    noAuth: process.env.BEDBOO_MCP_NO_AUTH === '1',
+    port: mcpPort
+  })
   if (mcpStdio) await mcp.startStdio()
   else if (process.env.BEDBOO_MCP_HTTP === '1') {
-    if (!process.env.BEDBOO_MCP_TOKEN || process.env.BEDBOO_MCP_TOKEN.length < 16) throw new Error('MCP HTTP 模式需要至少 16 字符的 BEDBOO_MCP_TOKEN')
-    await mcp.startHttp({ host: '127.0.0.1', port: Number(process.env.BEDBOO_MCP_PORT || 0) })
+    await mcp.startHttp({ host: '127.0.0.1', port: mcpPort })
   }
   let panel = null
   if (process.env.BEDBOO_PANEL_ENABLED !== '0') {
@@ -52,11 +61,13 @@ async function main () {
   }
 
   const log = mcpStdio ? process.stderr : process.stdout
-  agent.on('event', event => {
+  const logAgentEvent = event => {
     if (['task-start', 'task-end', 'task-error', 'death', 'respawned', 'stuck', 'unstuck-done'].includes(event.type)) {
       log.write('[agent] ' + JSON.stringify(event) + '\n')
     }
-  })
+  }
+  agent.on('event', logAgentEvent)
+  controller.on('reconnected', () => controller.agent.on('event', logAgentEvent))
   process.stderr.write('岁夏已连接' + (panel ? '，控制面板：' + panel.url : '') + (mcpStdio ? '，MCP stdio 已就绪' : '') + '\n')
   process.stderr.write('聊天命令支持 ai mode script|hybrid|ai、ai pause、ai resume、stop。\n')
   if (!process.env.BEDBOO_AI_BASE_URL || !process.env.BEDBOO_AI_MODEL) {
@@ -79,7 +90,9 @@ async function main () {
   process.once('SIGINT', () => { close().finally(() => process.exit(0)) })
   process.once('SIGTERM', () => { close().finally(() => process.exit(0)) })
   if (mcpStdio) process.stdin.once('end', () => { close().finally(() => process.exit(0)) })
-  agent.bot.once('end', () => { close().finally(() => process.exit(0)) })
+  controller.on('event', event => {
+    if (event.type === 'end' && !controller.reconnecting) close().finally(() => process.exit(0))
+  })
 }
 
 main().catch(error => {

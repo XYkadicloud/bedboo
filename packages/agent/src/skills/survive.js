@@ -43,7 +43,7 @@ const PREY = ['cow', 'pig', 'sheep', 'mooshroom', 'chicken', 'rabbit']
 function nearestPrey (bot, radius = 64, filter = () => true) {
   const { preyOk } = require('./obtain')
   const dead = require('./combat').deadEntities(bot) // a dying animal stays in bot.entities for a second
-  return bot.nearestEntity((e) => PREY.includes(e.name) && !dead.has(e) && preyOk(bot, e) && e.position.distanceTo(bot.entity.position) <= radius && filter(e)) ?? null
+  return bot.nearestEntity((e) => e.type !== 'player' && e !== bot.entity && PREY.includes(e.name) && !dead.has(e) && preyOk(bot, e) && e.position.distanceTo(bot.entity.position) <= radius && filter(e)) ?? null
 }
 
 const COOKED = { beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', chicken: 'cooked_chicken', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon' }

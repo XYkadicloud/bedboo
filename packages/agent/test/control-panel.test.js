@@ -8,6 +8,41 @@ const { ControlPanel } = require('../src/control-panel')
 const { createMcpServer } = require('../src/mcp')
 
 describe('local control panel', () => {
+  it('validates and proxies server connection and reconnect actions', async t => {
+    const calls = []
+    const controller = {
+      connection: { host: 'old.example', port: 19132, version: '1.26.71.1', transport: 'nethernet', online: true, switching: false, error: null },
+      panelState: () => ({ control: { connection: controller.connection } }),
+      panelCommand: () => {},
+      configure: () => {},
+      controlState: () => ({ connection: controller.connection }),
+      reconnect: async updates => {
+        if (updates.host && /\s/.test(updates.host)) throw new Error('host is invalid')
+        calls.push(updates)
+        controller.connection = { host: updates.host ?? 'old.example', port: updates.port ?? 19132, version: updates.version ?? '1.26.71.1', transport: updates.transport ?? 'nethernet', online: true, switching: false, error: null }
+        return controller.connection
+      }
+    }
+    const panel = new ControlPanel(controller)
+    await panel.start()
+    t.after(() => panel.close())
+    const html = await fetch(panel.url).then(response => response.text())
+    const token = html.match(/data-control-token="([a-f0-9]{48})"/)[1]
+    const headers = { origin: new URL(panel.url).origin, 'content-type': 'application/json', 'x-bedboo': token }
+    const connect = await fetch(new URL('/connection', panel.url), { method: 'POST', headers, body: JSON.stringify({ action: 'connect', host: 'new.example', port: 19145, version: '1.26.71.1', transport: 'nethernet' }) })
+    assert.equal(connect.status, 200)
+    assert.equal((await connect.json()).connection.host, 'new.example')
+    assert.deepEqual(calls[0], { action: 'connect', host: 'new.example', port: 19145, version: '1.26.71.1', transport: 'nethernet' })
+    const reconnect = await fetch(new URL('/connection', panel.url), { method: 'POST', headers, body: JSON.stringify({ action: 'reconnect' }) })
+    assert.equal(reconnect.status, 200)
+    assert.deepEqual(calls[1], {})
+    const invalid = await fetch(new URL('/connection', panel.url), { method: 'POST', headers, body: JSON.stringify({ action: 'connect', host: 'bad host', port: 19145, version: '1.26.71.1', transport: 'nethernet' }) })
+    assert.equal(invalid.status, 400)
+    assert.match((await invalid.json()).error, /host|连接操作|invalid/i)
+    const extra = await fetch(new URL('/connection', panel.url), { method: 'POST', headers, body: JSON.stringify({ action: 'reconnect', host: 'unexpected.example' }) })
+    assert.equal(extra.status, 400)
+  })
+
   it('serves the panel and state, hot-applies config, accepts commands, and checks local request tokens', async t => {
     const bot = new EventEmitter()
     const messages = []
@@ -114,5 +149,52 @@ describe('local control panel', () => {
     })
     assert.equal(sent.status, 200)
     assert.deepEqual(messages, ['面板联通'])
+    const aiController = new AIController(agent, { mode: 'script', llm: async () => ({ action: 'chat', say: 'AI 已收到' }) })
+    aiController.start()
+    const aiPanel = new ControlPanel(aiController)
+    await aiPanel.start()
+    t.after(async () => { aiController.stop(); await aiPanel.close() })
+    const aiHtml = await fetch(aiPanel.url).then(response => response.text())
+    const aiToken = aiHtml.match(/data-control-token="([a-f0-9]{48})"/)[1]
+    const aiResult = await fetch(new URL('/command', aiPanel.url), {
+      method: 'POST',
+      headers: { origin: new URL(aiPanel.url).origin, 'content-type': 'application/json', 'x-bedboo': aiToken },
+      body: JSON.stringify({ text: '你在吗？', forceAi: true })
+    })
+    assert.equal(aiResult.status, 200)
+    await aiController.queue
+    assert.equal(messages.at(-1), 'AI 已收到')
+    assert.deepEqual(aiController.panelState().conversation.slice(-2).map(item => [item.who, item.text]), [['网页面板', '你在吗？'], ['Bedboo', 'AI 已收到']])
+  })
+
+  it('exposes ordered MCP tasks to the panel and cancels through the local token', async t => {
+    const calls = []
+    const controller = {
+      panelState: () => ({ control: {} }),
+      panelCommand: () => {},
+      configure: () => {},
+      mcpServer: {
+        panelTasks: () => [{ taskId: 'sequence-1', kind: 'sequence', status: 'running', currentStep: { index: 2, total: 3, skill: 'mine', args: { item: 'coal' } }, stepResults: [{ index: 1, skill: 'obtain' }] }],
+        _callTool: async (name, args) => {
+          calls.push({ name, args })
+          return { structuredContent: { taskId: args.taskId, cancelled: true, status: 'cancelled' } }
+        }
+      }
+    }
+    const panel = new ControlPanel(controller)
+    await panel.start()
+    t.after(() => panel.close())
+    const html = await fetch(panel.url).then(response => response.text())
+    const token = html.match(/data-control-token="([a-f0-9]{48})"/)[1]
+    const tasks = await fetch(new URL('/tasks', panel.url)).then(response => response.json())
+    assert.equal(tasks.tasks[0].currentStep.index, 2)
+    const response = await fetch(new URL('/task', panel.url), {
+      method: 'POST',
+      headers: { origin: new URL(panel.url).origin, 'content-type': 'application/json', 'x-bedboo': token },
+      body: JSON.stringify({ action: 'cancel', taskId: 'sequence-1' })
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(calls, [{ name: 'bedboo_cancel_task', args: { taskId: 'sequence-1' } }])
+    assert.equal((await response.json()).cancelled, true)
   })
 })

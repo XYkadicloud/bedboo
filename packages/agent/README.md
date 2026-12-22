@@ -1,166 +1,140 @@
 # @bedboo/agent
 
-A scripted (no LLM) survival agent built on [bedboo](../bedboo). It plays legit survival on a Bedrock Dedicated
-Server: wood → stone tools → iron → diamonds, it builds a house from a blueprint and mines every overworld ore, while
-it fights the mobs that attack it, eats, and gets out of lava and water. Everything goes through the public mineflayer
-API and the ecosystem plugins (mineflayer-pathfinder, -collectblock, -tool, -armor-manager, -auto-eat, -pvp), so the
-same code would drive a Java bot.
+`@bedboo/agent` 是运行在 [bedboo](../bedboo) 上的脚本生存 Agent。它连接 Bedrock Dedicated Server，能执行采集木材、制作工具、挖矿、合成、熔炼、建造、战斗、进食、拾取掉落物、存放物品、避开岩浆和水以及死亡后回收物品等操作。
 
-## Quick start
+Agent 的执行层不依赖语言模型。每个技能都是可取消的脚本任务。AIController 是可选的决策层，只负责从状态快照中选择白名单技能和参数。
+
+## 快速开始
 
 ```js
 const { Agent } = require('@bedboo/agent')
 
-const agent = await Agent.create({ host: '127.0.0.1', port: 19132, username: 'Agent', log: console.log })
-await agent.run('obtain', { item: 'iron_pickaxe' })            // wood, stone, a furnace, iron… whatever it takes
-await agent.run('build', { blueprint: 'house5x5' })              // materials obtained, verified block by block
+const agent = await Agent.create({
+  host: '127.0.0.1',
+  port: 19132,
+  username: '岁夏',
+  botOptions: {
+    version: '1.26.71.1',
+    auth: 'offline',
+    transport: 'nethernet',
+    nethernet: { signalling: 'http' }
+  },
+  safety: true,
+  autoEat: true,
+  recoverItems: true
+})
+
+await agent.run('obtain', { item: 'iron_pickaxe' })
+await agent.run('build', { blueprint: 'house5x5' })
 await agent.run('mine', { all: [{ item: 'diamond' }, { item: 'emerald' }] })
-agent.writeReport('report.json')                                 // tasks, timings, deaths, fights, event log
+agent.writeReport('report.json')
 await agent.stop()
 ```
 
-The agent joins as an ordinary offline player: no operator rights, no commands.
+机器人以普通离线玩家身份进入服务器，没有管理员权限，也不会执行斜杠命令。
 
-## Live AI control and local panel
+## 启动 AI 控制和面板
 
-The AI controller is an optional decision layer. Agent continues to execute every action as a cancellable script skill.
-The default **script** mode needs no model or API key. **hybrid** runs explicit commands and configured keyword rules
-locally, then sends unmatched owner instructions to the model. **ai** sends owner instructions to the model and can
-optionally poll on a timer. Mode, prompt, skills, player permissions, prefix, and keyword mappings can change while the
-Bedrock session stays connected.
+示例入口是 `examples/ai-control.js`。在仓库根目录运行：
 
-The minimal setup uses Agent, AIController, and ControlPanel from the package entry point. Create and start the Agent,
-start AIController with an owner name and mode **script**, then start ControlPanel on **127.0.0.1** with port **0** and
-print its URL. The working example is **examples/ai-control.js**.
-
-Run **pnpm --filter @bedboo/agent start:control**. Set **BEDROCK_HOST** and optionally **BEDROCK_PORT**,
-**BEDROCK_USERNAME**, **BEDROCK_VERSION**, **BEDBOO_OWNER**, and **BEDBOO_PANEL_PORT**.
-
-The optional model uses an OpenAI-compatible **/chat/completions** endpoint. Set **BEDBOO_AI_BASE_URL**,
-**BEDBOO_AI_MODEL**, and **BEDBOO_AI_API_KEY** in the process environment. The local panel can update the endpoint and
-model name, and never displays or stores the API key. No provider is selected by default.
-
-The panel uses Node's built-in HTTP server and binds only to **127.0.0.1**. It shows position, health, hunger, inventory,
-players, nearby entities and blocks, recent chat, active skill progress, and recent agent events. It can send commands,
-pause or resume decisions, switch modes, adjust polling, edit the prompt, change enabled skills, and map literal keywords
-to a fixed skill command. The panel can start or stop loopback MCP HTTP and display its connection details locally.
-It does not reload or execute source code. Its browser requests are same-origin and carry a per-process token.
-
-### MCP access
-
-For Gemini CLI and other MCP clients, see [MCP control guide](MCP.md). It covers stdio startup, task tracking, runtime
-configuration, continuous decision modes, and confirmation boundaries.
-
-In-game commands from the configured owner include **ai mode script**, **ai mode hybrid**, **ai mode ai**, **ai poll 0**,
-**ai poll 30000**, **ai pause**, **ai resume**, **ai players off|chat|play**, and **stop**. A new owner instruction cancels
-the current skill before the new one starts. **players: 'chat'** lets addressed players talk to the model, with skill
-execution blocked. **players: 'play'** allows configured keyword commands and safe follow, collect, or sleep requests.
-Dangerous actions, including player combat, valuable deposits, non-natural building block mining, and builds over 64 blocks, wait
-for owner confirmation and expire after 60 seconds.
-
-The controller keeps a bounded event stream and feeds failures, attacks, deaths, task completion, and owner instructions
-into the next model decision. Scripted collection follows drops after mining. Existing safety scripts handle hostile
-mobs and low hunger without model calls. At night in the Overworld, the controller pauses the current task and runs the
-rest skill. It uses a nearby bed, returns to the Agent's recorded base, or safely digs a three-block shelter and covers
-it when possible. It waits for day and climbs back out. Disconnecting alone does not reliably advance a BDS world clock.
-
-`Agent.create(opts)` options: `host`, `port`, `username` (default `Agent`), `bot` (use an existing spawned bot),
-`botOptions`, `safety` (`true` / options of src/safety.js / `false`), `autoEat`, `keepFed` (hunt for food between
-tasks when hungry), `recoverItems` (go back for the drops after a death), `rest` (default `true`: sleep through
-the night in the carried bed), `shelter` (default `false`: with no bed or armor, sit the night out in the house or a
-sealed hole), `maxEvents` (events kept for the report, default `5000`), `watchdogInterval` (ms between stuck checks,
-default `5000`), `log` (line sink), `skills` (registry).
-
-`agent.run(skill, args, { timeout, retries })` runs one skill as a task; `agent.runScenario({ name, steps, timeout,
-verify })` runs steps in order (stops at the first failure) and returns the report; `agent.on('event', e)` streams
-`{ t, type, … }` events (`task-start`, `mine`, `craft`, `smelt`, `place`, `safety`, `death`, `log`, …).
-
-## Architecture
-
-```
-src/runner.js      Agent: createBot + plugins, tasks (timeouts, retries, death recovery), events, JSON report
-src/skill.js       the skill contract: async (bot, args) => result; log / progress / sleep / withTimeout helpers
-src/skills/*.js    skills, auto-discovered by skills/index.js (a new file registers itself)
-src/planner.js     the obtain planner (pure: works on a world model, unit-tested with fakes)
-src/knowledge.js   the live world model: recipes, furnace recipes, block drops, what is in sight
-src/dig.js         find → reach (walk / shaft down) → dig with the right tool → pick up the drops
-src/stations.js    crafting tables and furnaces: use a nearby one, or place the carried one and take it back
-src/safety.js      background behaviours: fight / flee, lava, drowning, eating
-src/blueprint.js   blueprint data + compiler (build order, materials) + verifier
-src/data/          furnace recipes (vendored), fuels, drop yields, mob drops, natural blocks + their biomes
+```sh
+pnpm --filter @bedboo/agent start:control
 ```
 
-## Skills
+至少设置 `BEDROCK_HOST`。还可以设置 `BEDROCK_PORT`、`BEDROCK_USERNAME`、`BEDROCK_VERSION`、`BEDROCK_AUTH`、`BEDROCK_TRANSPORT`、`BEDROCK_SIGNAL_MODE`、`BEDBOO_OWNER`、`BEDBOO_AI_MODE` 和 `BEDBOO_PANEL_PORT`。`BEDROCK_TRANSPORT=nethernet` 会使用 NetherNet，信令默认使用 HTTP。`BEDROCK_VERSION=1.26.71.1` 会解析到协议族 1.26.70，协议号为 2259。
 
-A skill is `async (bot, args) => result` (`args.signal` is the runner's AbortSignal). Skills never send commands.
+面板默认只监听本机。固定端口的隔离测试示例可以使用 `BEDBOO_PANEL_PORT=19146`。启动后打开 `http://127.0.0.1:19146/`。面板能查看位置、维度、血量、饥饿、氧气（状态接口提供时）、护甲、背包、食物估值、附近实体和方块、在线玩家、游戏聊天、当前任务和事件。
 
-| skill | args | does |
+面板可以发送技能指令、暂停或恢复 AI 决策、切换脚本、混合和 AI 模式、修改轮询间隔、提示词、关键词、技能白名单、玩家权限和模型配置。修改会作用于当前进程。面板不会重载或执行源代码，改代码后需要停止并重启机器人。
+
+普通用户操作方法见[网页面板操作手册](panel/README.md)。
+
+给兼容 `SKILL.md` 的 AI 安装或加载[岁夏 Minecraft 控制技能](skills/minecraft-bedrock-control/SKILL.md)。旧版[AI 操控手册入口](AI_PLAYBOOK.md)继续保留。
+
+## 模型配置
+
+AIController 支持 OpenAI 兼容的 Chat Completions 和 Responses 接口。可以在进程环境中设置 `BEDBOO_AI_BASE_URL`、`BEDBOO_AI_MODEL`、`BEDBOO_AI_API_KEY` 以及可选的 `BEDBOO_AI_API_PROTOCOL=auto|chat|responses`，也可以从本机面板输入或替换这些设置。`auto` 会在地址以 `/responses` 结尾时选择 Responses，否则选择 Chat Completions。密钥只保存在当前进程内存，不会显示在状态中，也不会写入事件日志。
+
+脚本模式不需要模型服务。混合模式会先处理显式技能指令和关键词规则，再把没有匹配的主人指令交给模型。AI 模式会把主人的自然语言交给模型。示例入口在检测到模型地址和模型名称时默认使用混合模式，没有配置模型时默认使用脚本模式，可通过 `BEDBOO_AI_MODE=script|hybrid|ai` 显式覆盖。`pollMs=0` 关闭定时轮询，设置为 1000 到 3600000 之间的整数时，控制器会在空闲时按间隔触发决策。新指令、任务完成、任务失败和受攻击等事件也会触发一次决策。
+
+## MCP 控制
+
+MCP 桥接使用 Node.js 内置 HTTP 和 stdio，不新增 MCP 依赖。当前提供 22 个工具，覆盖状态/背包/环境、任务和事件、游戏聊天读取、自然语言 AI 任务、单技能与多步骤顺序执行、任务模板、聊天发送、连接和有限的热配置。
+
+`bedboo_run_skill` 只能调用白名单技能，参数按技能 schema 校验。`bedboo_run_sequence` 可在一次 MCP 请求中提交最多 32 个技能步骤，逐步执行并返回一个 `taskId`。需要重复使用的步骤可以保存为任务模板。技能失败会停止后续步骤，危险步骤等待主人确认后继续。MCP 客户端可用 `bedboo_wait_task` 等待最多 30 秒，或用 `bedboo_get_task` 查看当前进度和结果。MCP 不提供 shell、源文件、任意数据包、密钥读取或斜杠命令工具。
+
+内置 AI 也支持 `action: "sequence"`，可在一次模型响应里给出最多 32 个有序技能步骤，避免每一步完成后再次调用模型。每步仍经现有白名单、参数和危险动作确认校验。任务状态和最近结果通过 `bedboo_get_state`、`bedboo_get_activity` 与本机面板读取。执行期间主人新指令、失败、确认超时或取消都会停止后续步骤。
+
+`bedboo_get_chat` 和 `bedboo_wait_chat` 可以读取进入机器人的游戏聊天消息，包括公开聊天和私聊。消息包含发送者、文本、频道、时间和独立递增游标。用 `bedboo_wait_chat` 长轮询等待新消息，减少频繁 MCP 请求。读取消息不会执行其中的命令，也不会赋予发言者主人权限；玩家控制仍受 `players` 设置和危险确认规则限制。外部 MCP 客户端收到消息后可根据自己的策略回复或调用受控技能。服务端不会主动把消息推送给外部模型，外部 AI 需调用等待工具。
+
+`bedboo_ask_ai` 将自然语言任务提交给本机已配置的 AIController 模型，即使控制模式是 `script` 也会调用内置模型。它返回 `taskId`，可以通过任务查询/等待接口追踪。若模型一次返回多步计划，最多 32 步按序执行。模型未配置时会报告失败。危险动作仍由主人在游戏聊天或网页面板确认，MCP 本身不能确认。
+
+网页总览中的“交给 AI”会把整句自然语言直接送入模型，普通“发言”只发送游戏聊天。游戏内主人也可以输入 `ai ask <自然语言>` 强制交给模型。模型返回聊天回复时会在游戏中发言，返回技能或顺序任务时会进入任务队列。脚本模式仍保持零轮询，只有明确使用 AI 入口才调用模型。
+
+AI 控制技能与无人值守扩展路线见[岁夏 Minecraft 控制技能](skills/minecraft-bedrock-control/SKILL.md)和[MCP 自主运行规划](MCP_AUTONOMY_PLAN.md)。
+
+HTTP MCP 只绑定 `127.0.0.1`、`::1` 或 localhost。设置 `BEDBOO_MCP_HTTP=1` 可启动 HTTP，`BEDBOO_MCP_PORT` 可指定固定端口，访问路径是 `/mcp`。设置 `BEDBOO_MCP_NO_AUTH=1` 时可以免密访问，但仍只允许 loopback。免密模式下本机任意进程都能调用 MCP 控制接口，只应在可信的单用户电脑上使用。不要把端口暴露到局域网或公网。
+
+stdio 模式设置 `BEDBOO_MCP_STDIO=1`，由 MCP 客户端启动 `examples/ai-control.js`。详细配置、任务状态、危险确认和客户端边界见[MCP 控制说明](MCP.md)。
+
+Gemini CLI 本地进程可以使用 stdio MCP。Gemini 网页版或手机端通常使用 HTTPS 和 OAuth，不能直接访问这台电脑的 loopback 地址。豆包等客户端只有在支持本机自定义 HTTP connector 并能访问 `http://127.0.0.1:<port>/mcp` 时，才能使用本机 HTTP MCP。是否支持取决于客户端本身，不能仅凭 MCP 服务端保证。
+
+## 主人指令和安全确认
+
+主人可以在游戏聊天、网页面板或 MCP 中发送控制请求。支持 `obtain`、`mine`、`build`、`goto`、`follow`、`fight`、`collect`、`deposit`、`sleep` 和 `stop`。指定箱子坐标可以使用 `deposit at x y z [item...]`，或在结构化技能参数中传入 `position: {x, y, z}`。
+
+以下操作需要主人确认，并且确认在 60 秒后过期：拆除玩家建筑、使用未登记箱子、处理贵重物品、进入下界或末地、攻击玩家、斜杠命令和一次建造消耗超过 64 个方块。脚本层还会检查目标是否存在、方块是否安全、参数是否越界和任务是否被取消。
+
+后台安全行为会在任务执行期间处理敌对生物、低血量、饥饿、岩浆、溺水、头部堵塞和掉落物。晚上没有床时，夜间技能会尝试回到基地，或在可行时挖三格安全空间并封顶。玩家死亡后可自动重生并尝试回收掉落物。安全行为会写入事件流，具体结果以服务器事件为准。
+
+## 技能
+
+技能形态是 `async (bot, args) => result`，`args.signal` 是任务取消信号。技能不发送服务器命令。
+
+| 技能 | 参数 | 作用 |
 |---|---|---|
-| `obtain` | `{ item, count }` | gets `count` × `item` by any means: craft / smelt / mine / gather / hunt, recursively |
-| `mine` | `{ item \| block \| blocks, count }` or `{ all: [{ item, count }] }` | ores and stone: shaft down to deep ones, explore towards the right biome when none is loaded |
-| `gather` | `{ item \| blocks, count }` | surface blocks: logs (`item: 'log'` = any), sand, gravel, … |
-| `craft` | `{ item, count }` | `bot.recipesFor` / `bot.craft`, 2×2 or a crafting table (placed and taken back) |
-| `smelt` | `{ item, count, input?, fuel?, furnaces?: 3 }` | `bot.openFurnace`; the furnace is placed and taken back; ≥ 12 items are split over up to 3 furnaces |
-| `build` | `{ blueprint, origin?, radius?, repairMs? }` | builds a blueprint near the bot, verifies it block by block and repairs what is wrong (≤ 3 rounds) |
-| `navigate` | `{ position \| spawn: true, goal?, range? }` | pathfinder with re-planning, legs for far goals, unsticking; `escape` as the last resort |
-| `explore` | `{ blocks?, biomes?, maxDistance? }` | spiral walk until a block / biome is loaded |
-| `surface` | `{}` | out of a mine: pillar up (staircase where liquid or gravel is above) |
-| `descend` | `{ y }` | down a safe shaft (dry column, a staircase step around what is unsafe) to a level |
-| `escape` | `{ away? }` | last-resort unstick: out of the water onto a bank, up to the open sky, a few blocks away on dry land |
-| `food` | `{ min, items?, stock?, explore?, fishing? }` | carry `min` hunger points: hunt passive animals, cook the meat; fish when no animal is left |
-| `hunt` | `{ mobs, item, count }` | kill passive mobs for an item (wool, leather, …), exploring until one is in sight |
-| `fish` | `{ count, obtainRod? }` | `bot.fish()` from a shore next to open water |
-| `rest` | `{ shelter? }` | sleep through the night in the carried bed; with `shelter` and no bed / armor: the house or a sealed hole |
-| `combat` | | melee, bow and shield against hostile mobs; `combat.defend()` is a background guard other skills run under |
-| `portal` | `{ obsidian?, enter? }` | obsidian cast from lava with buckets, a 4×5 frame, flint and steel, through into the Nether |
-| `nether` | | through the bot's own portal: mine quartz, nether gold and ancient debris (gold worn against piglins), home again |
-| `end` | `{ phase? }` | fill a stronghold's end portal frames, fight endermen on the island, leave through the exit portal |
+| `obtain` | `{ item, count }` | 通过制作、熔炼、采集、挖掘或狩猎获得物品 |
+| `mine` | `{ item \| block \| blocks, count }` 或 `{ all }` | 挖矿和采集矿石、石头 |
+| `gather` | `{ item \| blocks, count }` | 采集木材、沙、沙砾和其他地表资源 |
+| `craft` | `{ item, count }` | 使用背包或工作台合成 |
+| `smelt` | `{ item, count, input?, fuel?, furnaces? }` | 使用熔炉冶炼 |
+| `build` | `{ blueprint, origin?, radius?, repairMs? }` | 建造并逐方块验证蓝图 |
+| `navigate` | `{ position \| spawn: true, goal?, range? }` | 寻路到坐标、出生点或目标 |
+| `explore` | `{ blocks?, biomes?, maxDistance? }` | 探索直到目标方块或生物群系加载 |
+| `surface` | `{}` | 从矿井安全返回地面 |
+| `descend` | `{ y }` | 沿安全通道下到目标高度 |
+| `escape` | `{ away? }` | 从水中、洞穴或卡住位置脱困 |
+| `food` | `{ min, items?, stock?, explore?, fishing? }` | 通过狩猎、烹饪或钓鱼补充食物 |
+| `hunt` | `{ mobs, item, count }` | 狩猎被动生物获取掉落物 |
+| `fish` | `{ count, obtainRod? }` | 在水边钓鱼 |
+| `rest` | `{ shelter? }` | 睡觉过夜或执行避夜躲藏 |
+| `combat` | 无固定参数 | 与敌对生物战斗 |
+| `portal` | `{ obsidian?, enter? }` | 建造并使用下界传送门 |
+| `nether` | 无固定参数 | 在下界采集目标资源后返回 |
+| `end` | `{ phase? }` | 执行末地流程 |
 
-## The obtain planner
+## Agent 选项和事件
 
-`planner.plan({ item, count }, world)` returns the steps (dependencies first) or why it cannot. For every item it
-weighs, by estimated seconds: what the bot carries; every crafting recipe the server sent (plus a crafting table when
-needed); furnace recipes with the cheapest fuel; blocks whose drops include the item (costed by the nearest one in
-sight, or an exploration estimate, the cheapest harvest tool first); passive mobs in sight that drop it. Cycles are
-cut and ingredients are reserved for their recipe. The obtain skill executes only the first step, then plans again
-from the new inventory; failed ways are penalised and dropped after 3 failures.
+`Agent.create(opts)` 支持 `host`、`port`、`username`、`bot`、`botOptions`、`safety`、`autoEat`、`keepFed`、`recoverItems`、`rest`、`shelter`、`maxEvents`、`watchdogInterval`、`log` 和自定义 `skills` 注册表。
 
-## Safety behaviours
+`agent.run(skill, args, options)` 运行单个任务。`agent.runScenario` 按顺序运行多个步骤。`agent.on('event', callback)` 会收到任务开始、挖掘、制作、熔炼、放置、拾取、安全行为、死亡、事件日志和任务结束等事件。Agent 可写出包含任务、耗时、死亡、战斗和事件的 JSON 报告。
 
-src/safety.js runs during every task. When it takes over, pathfinder and digging stop and the task waits:
+## 结构
 
-- hostile mobs that hurt the bot or come close are fought (melee, bow, retreat and eat when low) or fled from; mobs
-  out of reach are given up on for a while; neutral mobs are fought back only after they hurt the bot;
-- in lava it jumps to solid ground; low on air it swims up or digs to air; a falling block in the head cell is dug out;
-- mineflayer-auto-eat eats when hungry, never during a fight, a pillar step or a placement; between tasks the agent
-  hunts and cooks when out of food, and sleeps through the night in its bed;
-- a stuck watchdog aborts a task whose bot has not moved or made progress for minutes, escapes and retries it;
-- a death aborts the task; after the respawn the agent walks back, picks up its drops and retries;
-- digging never opens a cell next to lava or water, never drops into a deep cave and never digs what the agent built;
-- the event log records every damage taken and the server's death messages, so a failed run says what killed the bot.
-
-## Blueprints
-
-```js
-{
-  name: 'house5x5',
-  palette: { '#': ['cobblestone', 'cobbled_deepslate'], P: PLANKS, D: { block: DOORS, phase: 2, tall: true },
-             d: { block: DOORS, upper: true }, T: { block: ['crafting_table'], phase: 2 }, C: { block: ['chest'], phase: 2 },
-             '.': 'air' },
-  layers: [['#####', …], ['#####', '#T.C#', '#...#', '#...#', '##D##'], …]  // bottom up; rows north → south
-}
+```text
+src/runner.js      Agent、任务超时、重试、死亡恢复和事件报告
+src/skill.js       技能契约、取消、日志、进度和超时辅助函数
+src/skills/*.js    采集、挖掘、建造、战斗、存箱、休息等技能
+src/planner.js     obtain 规划器
+src/knowledge.js   实时世界模型和掉落知识
+src/dig.js         寻找、接近、安全挖掘和拾取掉落物
+src/stations.js    工作台和熔炉
+src/safety.js      战斗、逃离、进食、岩浆、溺水和掉落物安全行为
+src/blueprint.js   蓝图编译和逐方块验证
+src/mcp.js         MCP stdio 和 loopback HTTP 桥接
+panel/             本机网页控制面板
 ```
 
-`compile(blueprint, origin)` gives the placement order (bottom-up, every block next to an earlier one), the cells that
-must stay empty, the checks and the materials; `verify(compiled, bot.blockAt)` compares block by block. The build skill
-obtains the materials first, picks a flat site, clears it, fills dips under the floor and places with
-`bot.placeBlock` against a solid neighbour face. A refused placement is retried from another spot; after the build,
-up to 3 repair rounds dig out wrong blocks and place missing ones again before the skill fails with the wrong cells.
+## 数据和许可证
 
-## Data and attribution
-
-`src/data/smelting.json` holds the furnace recipes of [CloudburstMC/Data](https://github.com/CloudburstMC/Data)
-`recipes.json` at commit 73bda57f9afa (Apache License 2.0, Copyright CloudburstMC; the last dump with furnace
-recipes — BDS's crafting_data has none), filtered by `scripts/gen-smelting.js` (furnace only, no gear → nuggets,
-names checked against the 1.26.51 registry, newer wood types added). Fuel burn times, drop yields and mob drops in
-`src/data/index.js` are the vanilla values.
+熔炼配方数据来自 [CloudburstMC/Data](https://github.com/CloudburstMC/Data)，许可证是 Apache License 2.0。其他基岩版方块、物品、生物群系、实体和声音数据来源及许可证见 [`packages/bedrock-data/NOTICE.md`](../bedrock-data/NOTICE.md)。项目整体使用 LGPL-3.0-only，完整条款见仓库根目录的 [`COPYING`](../../COPYING) 和 [`COPYING.LESSER`](../../COPYING.LESSER)。

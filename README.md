@@ -1,131 +1,106 @@
 # bedboo
 
 [![CI](https://github.com/LiteLDev/bedboo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LiteLDev/bedboo/actions/workflows/ci.yml)
-[![Docs](https://img.shields.io/badge/docs-levimc.org%2Fbedboo-blue.svg?style=flat-square)](https://levimc.org/bedboo/)
-[![license: LGPL-3.0-only](https://img.shields.io/badge/license-LGPL--3.0--only-blue.svg?style=flat-square)](COPYING.LESSER)
+[![文档](https://img.shields.io/badge/docs-levimc.org%2Fbedboo-blue.svg?style=flat-square)](https://levimc.org/bedboo/)
+[![许可证 LGPL-3.0-only](https://img.shields.io/badge/license-LGPL--3.0--only-blue.svg?style=flat-square)](COPYING.LESSER)
 
-bedboo (Bedrock + Bangboo) is named after the Bangboo of Zenless Zone Zero: a Bangboo goes into the Hollows on a
-Proxy's behalf, your bot goes into a Bedrock server on yours.
+bedboo 是一个面向 Minecraft 基岩版专用服务器的机器人库。它提供与 mineflayer 接近的 API、事件和插件接口，让原本面向 Java 版的部分机器人逻辑可以在基岩版 BDS 上运行。
 
-A Minecraft Bedrock Edition bot library with a mineflayer-compatible API.
+## 当前支持范围
 
-bedboo offers the same `createBot()`, `bot.*` properties, methods and events, TypeScript types and plugin system as
-[mineflayer](https://github.com/PrismarineJS/mineflayer) 4.39.0, but talks to a **Bedrock Dedicated Server** (BDS)
-through [bedrock-protocol](https://github.com/PrismarineJS/bedrock-protocol). Bots written for mineflayer, and
-mineflayer plugins such as mineflayer-pathfinder, run against BDS. The only differences are inherent Java/Bedrock
-ones, and each of them is documented.
+`packages/bedboo` 当前依赖 bedrock-protocol 3.62.0、minecraft-data 3.120.0 和 mineflayer 4.39.0。`packages/bedrock-data` 已包含 1.26.70 数据目录。1.26.70 和 1.26.71.1 使用同一个协议族，协议号是 2259。`createBot({ version })` 可以接收协议族或具体 BDS build，机器人内部的 `bot.version` 使用协议族名称。
 
-- Supported servers: every stable BDS from 1.26.42.1 (August 7, 2026) to 1.26.63.1 (November 6, 2026), in four
-  protocol families ([supported versions](https://levimc.org/bedboo/reference/versions/)):
+| 协议族 | 协议号 | 支持的 BDS build |
+|---|---:|---|
+| `1.26.40` | 2168 | `1.26.42.1`、`1.26.43.1`、`1.26.44.3` |
+| `1.26.45` | 2169 | `1.26.45.1` |
+| `1.26.51` | 2193 | `1.26.50.5`、`1.26.51.1`、`1.26.52.3` |
+| `1.26.60` | 2225 | `1.26.60.6`、`1.26.61.1`、`1.26.62.1`、`1.26.63.1` |
+| `1.26.70` | 2259 | `1.26.70.3`、`1.26.71.1` |
 
-  | family (`bot.version`) | protocol | BDS builds |
-  |---|---|---|
-  | `1.26.40` | 2168 | 1.26.42.1, 1.26.43.1, 1.26.44.3 |
-  | `1.26.45` | 2169 | 1.26.45.1 |
-  | `1.26.51` (default) | 2193 | 1.26.50.5, 1.26.51.1, 1.26.52.3 |
-  | `1.26.60` | 2225 | 1.26.60.6, 1.26.61.1, 1.26.62.1, 1.26.63.1 |
+1.26.71.1 的写法示例是 `version: '1.26.71.1'`。新方块和物品由 1.26.70 的数据表提供。协议包定义由 bedrock-protocol 3.62.0 提供。当前适配没有声称所有未来 build 都兼容，具体 build 必须出现在版本表中。
 
-  `createBot({ version })` takes the family or the BDS build (`'1.26.62.1'`); without it the bot speaks 1.26.51
-  (1.26.60 with `transport: 'bedd'`).
-  `bot.version` is the family.
-- Transport: **RakNet** by default; **NetherNet** with `transport: 'nethernet'`; a real client hosted by
-  [Be.D.D.](https://levimc.org/BeDD/) 0.4.0 or newer with `transport: 'bedd'`
-  ([guide](https://levimc.org/bedboo/guide/bedd)).
-- Auth: `auth: 'offline'` (default) or `auth: 'microsoft'` (Xbox Live).
+## 传输和登录
 
-**Documentation: https://levimc.org/bedboo/**
+- 默认使用 RakNet。
+- 设置 `transport: 'nethernet'` 使用 NetherNet。
+- 设置 `transport: 'bedd'` 连接 Be.D.D. 提供的真实客户端传输。
+- `auth: 'offline'` 用于离线 BDS，`auth: 'microsoft'` 用于 Xbox Live 登录的服务器。
 
-## Install
-
-bedboo is not published to npm yet: a few fixes to its dependencies are pnpm patches in [`patches/`](patches) that
-apply inside this workspace, so use it from the monorepo (Node.js ≥ 24; RakNet needs x64):
-
-```sh
-git clone https://github.com/LiteLDev/bedboo && cd bedboo
-corepack enable && pnpm install
-```
-
-Then add your bot as a workspace package; see the tutorial [Your first bedboo bot](https://levimc.org/tutorials/automate/first-bedboo-bot/).
-
-## Usage
-
-Bot code written for mineflayer runs unchanged; only the `require` changes:
+下面的示例连接本机离线服务器并使用 NetherNet。`version` 可以写协议族，也可以写 BDS build。
 
 ```js
-const bedboo = require('bedboo') // instead of require('mineflayer')
+const bedboo = require('bedboo')
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
 
 const bot = bedboo.createBot({
-  host: '127.0.0.1', // your BDS
+  host: '127.0.0.1',
   port: 19132,
-  username: 'Bot',
-  auth: 'offline' // 'microsoft' to sign in with Xbox Live (online-mode=true servers)
+  username: '岁夏',
+  auth: 'offline',
+  version: '1.26.71.1',
+  transport: 'nethernet',
+  nethernet: { signalling: 'http' }
 })
 
 bot.loadPlugin(pathfinder)
 
 bot.on('chat', async (username, message) => {
-  if (username === bot.username) return
-  if (message !== 'come') return bot.chat(message) // echo
-
+  if (username === bot.username || message !== 'come') return
   const target = bot.players[username]?.entity
-  if (!target) return bot.chat("I can't see you")
+  if (!target) return bot.chat('我看不到你')
   const { x, y, z } = target.position
   bot.pathfinder.setMovements(new Movements(bot))
   try {
     await bot.pathfinder.goto(new goals.GoalNear(x, y, z, 1))
-    bot.chat('here!')
-  } catch (err) {
-    bot.chat(`I can't get there: ${err.message}`) // no path, or a new "come" changed the goal
+    bot.chat('我到了')
+  } catch (error) {
+    bot.chat(`我走不过去：${error.message}`)
   }
 })
-
-bot.on('kicked', console.log)
-bot.on('error', console.log)
 ```
 
-The runnable copy is [`packages/bedboo/examples/readme_quickstart.js`](packages/bedboo/examples/readme_quickstart.js):
-`node packages/bedboo/examples/readme_quickstart.js <host> <port>`. The server needs `transport=raknet`,
-`online-mode=false` and `allow-list=false` in `server.properties` for this bot; see
-[Server settings](https://levimc.org/bedboo/guide/connecting#prepare-the-server).
+可运行示例位于 [`packages/bedboo/examples/readme_quickstart.js`](packages/bedboo/examples/readme_quickstart.js)。服务器连接要求和 BDS 设置请参考[连接指南](https://levimc.org/bedboo/guide/connecting)。
 
-## Packages
+## 安装
 
-| package | |
+bedboo 当前没有发布到 npm。仓库内有需要通过 pnpm patch 应用的依赖修复，因此应从 monorepo 使用。Node.js 需要满足仓库要求，当前为 24 或更高版本。
+
+```sh
+git clone https://github.com/LiteLDev/bedboo
+cd bedboo
+corepack enable
+pnpm install
+```
+
+然后把机器人作为 workspace package 加入项目。更多示例请看[第一个 bedboo 机器人](https://levimc.org/tutorials/automate/first-bedboo-bot/)教程。
+
+## 仓库包
+
+| 包 | 说明 |
 |---|---|
-| [`packages/bedboo`](packages/bedboo) | the bedboo library |
-| [`packages/bedrock-data`](packages/bedrock-data) | `@bedboo/bedrock-data`: the Bedrock data overlays for minecraft-data, one per supported family |
-| [`packages/agent`](packages/agent) | `@bedboo/agent`: a scripted survival agent built on bedboo |
+| [`packages/bedboo`](packages/bedboo) | 基岩版机器人库 |
+| [`packages/bedrock-data`](packages/bedrock-data) | 每个协议族一份的基岩版方块、物品、生物群系和实体数据 |
+| [`packages/agent`](packages/agent) | 基于 bedboo 的脚本生存 Agent、AI 控制器、本机控制面板和 MCP 桥接 |
 
-## Contributing
+## AI 控制和网页面板
 
-Questions and bug reports go to [GitHub issues](https://github.com/LiteLDev/bedboo/issues); pull requests are welcome.
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+`@bedboo/agent` 将决策和执行分开。脚本技能负责寻路、采集、挖掘、建造、战斗、拾取、存箱、进食、夜间避险和死亡恢复。AIController 读取状态快照后选择白名单技能，参数经过校验后才会执行。
 
-## Acknowledgements
+默认脚本模式不调用模型。混合模式优先处理固定指令和关键词，无法匹配的主人指令再交给模型。AI 模式可以处理自然语言，也可以按 `pollMs` 进行定时决策。模式、轮询间隔、提示词、关键词、技能开关和玩家权限可以在机器人保持连接时从网页面板热更新。面板不会重载或执行任意源代码。
 
-bedboo builds on, and partly adapts, the work of others:
+网页面板只绑定本机回环地址。普通用户请看[网页面板操作手册](packages/agent/panel/README.md)。MCP 的工具、任务状态和客户端限制请看[MCP 控制说明](packages/agent/MCP.md)。
 
-- [mineflayer](https://github.com/PrismarineJS/mineflayer) — MIT, Copyright (c) 2013 Andrew Kelley. Plugins adapted
-  from it keep an attribution header.
-- [bedrock-protocol](https://github.com/PrismarineJS/bedrock-protocol), [node-nethernet](https://github.com/PrismarineJS/node-nethernet),
-  prismarine-auth, -block, -chat, -chunk, -entity, -item, -nbt, -physics (forked in `lib/physics/`), -recipe,
-  -registry, -windows, -world, [minecraft-data](https://github.com/PrismarineJS/minecraft-data) — MIT, PrismarineJS
-  contributors. The Bedrock 1.26.51 blocks, block states and items come from minecraft-data
-  [PR #1335](https://github.com/PrismarineJS/minecraft-data/pull/1335), those of 1.26.40, 1.26.45 and 1.26.60 from
-  minecraft-data 3.119.0 (MIT).
-- [CloudburstMC/Data](https://github.com/CloudburstMC/Data) — Apache License 2.0, Copyright CloudburstMC: block
-  runtime ids, collision boxes, friction, foods, creative items, biomes (see
-  [packages/bedrock-data/NOTICE.md](packages/bedrock-data/NOTICE.md)).
-- [pmmp/BedrockData](https://github.com/pmmp/BedrockData) — CC0 1.0: biome ids and item tags.
-- [Sandertv/gophertunnel](https://github.com/Sandertv/gophertunnel) — MIT: sound event and effect ids.
+兼容 `SKILL.md` 的 AI 可加载[岁夏 Minecraft 控制技能](packages/agent/skills/minecraft-bedrock-control/SKILL.md)。MCP 无人值守与自定义技能的现状和设计路线见[MCP 自主运行规划](packages/agent/MCP_AUTONOMY_PLAN.md)。
 
-## License
+## 许可证和致谢
 
-[LGPL-3.0-only](COPYING.LESSER) © 2026 LiteLDev and bedboo contributors
+bedboo 使用 LGPL-3.0-only，完整条款见 [`COPYING`](COPYING) 和 [`COPYING.LESSER`](COPYING.LESSER)。改编或携带的数据继续保留原项目许可证和 NOTICE 文件。
 
-bedboo is licensed under the GNU Lesser General Public License v3.0 only. See [COPYING](COPYING) and
-[COPYING.LESSER](COPYING.LESSER) for the full terms. Code and data adapted from other projects keep their original
-licenses and notices (see [Acknowledgements](#acknowledgements)).
+项目使用了 mineflayer、bedrock-protocol、node-nethernet、minecraft-data、Prismarine 组件、CloudburstMC/Data、pmmp/BedrockData 和 Sandertv/gophertunnel。详细来源、版本和许可证见 [`packages/bedrock-data/NOTICE.md`](packages/bedrock-data/NOTICE.md)。
 
-Minecraft is a trademark of Mojang Synergies AB; bedboo is not affiliated with Mojang or Microsoft.
+Minecraft 是 Mojang Synergies AB 的商标。bedboo 与 Mojang 或 Microsoft 没有关联。
+
+## 贡献
+
+问题和缺陷请提交到 [GitHub Issues](https://github.com/LiteLDev/bedboo/issues)。提交代码前请阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)。

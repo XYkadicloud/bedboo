@@ -1,106 +1,120 @@
 # bedboo MCP 控制说明
 
-本页说明如何把 Minecraft Bedrock 机器人接到 Gemini CLI 或其他兼容 MCP 的 AI 客户端。
+本页说明如何把 Minecraft Bedrock 机器人接到 Gemini CLI、豆包本机连接器或其他兼容 MCP 的客户端。
+
+如果需要把这套工具交给 AI 进行游戏决策，请先加载[岁夏 Minecraft 控制技能](skills/minecraft-bedrock-control/SKILL.md)。
 
 ## 控制结构
 
-机器人进服、状态采集、MCP 服务和脚本执行都在同一个 Node.js 进程中。MCP 客户端通过受限工具读取状态和事件、提交玩家指令、直接运行白名单技能、查询任务和取消任务。路径规划、挖掘、拾取、战斗、进食和避险由本地脚本完成。
+机器人进服、状态采集、MCP 服务和脚本执行都在同一个 Node.js 进程中。MCP 客户端通过受限工具读取状态和事件、提交文字指令、直接运行白名单技能、查询任务和取消任务。路径规划、挖掘、拾取、战斗、进食、存箱和避险由本地脚本完成。
 
-当前运行实现仍全部使用 Node.js。MCP 的 JSON-RPC 工具、状态和任务结构是语言无关边界，后续可以让 Go 控制器实现同一接口并逐步替换决策层；本次没有加入 Go 执行器。
+MCP 接口是控制边界，不是任意代码执行器。它不会执行 shell，读取源文件或密钥，发送斜杠命令，也不会让模型改写并加载 JavaScript。运行中的规则、提示词、关键词和技能开关可以热更新，源代码变更需要停止并重启进程。
 
-这种接口让支持 MCP 的客户端可以按各自的配置接入。客户端仍须支持 MCP 工具调用，并获准启动本机命令。连接到 MCP 本身不会要求 AI 持续思考，也不会在 MCP 客户端退出后继续调用模型。
+## HTTP MCP
 
-## Gemini CLI 通过 stdio 启动
+启动示例可以使用以下环境变量：
 
-stdio 方式由 Gemini CLI 在本机启动示例程序。程序连接 BDS 后，以 MCP 服务形式通过标准输入和输出交换 JSON-RPC 消息。调试和机器人事件写到标准错误，避免污染 MCP 通道。
-
-在 Windows 上，可将服务器配置加入 `%USERPROFILE%\.gemini\settings.json` 的 `mcpServers` 对象。下面的示例用仓库根目录的绝对路径，使用前把路径和服务器地址改成实际值。
-
-```json
-{
-  "mcpServers": {
-    "bedboo": {
-      "command": "node",
-      "args": [
-        "C:/Users/HP/workspace/bedboo-adapt/packages/agent/examples/ai-control.js"
-      ],
-      "env": {
-        "BEDROCK_HOST": "127.0.0.1",
-        "BEDROCK_PORT": "19132",
-        "BEDROCK_USERNAME": "岁夏",
-        "BEDROCK_VERSION": "1.26.71.1",
-        "BEDBOO_MCP_STDIO": "1",
-        "BEDBOO_OWNER": "你的游戏名"
-      }
-    }
-  }
-}
+```powershell
+$env:BEDROCK_HOST = '127.0.0.1'
+$env:BEDROCK_PORT = '19145'
+$env:BEDROCK_VERSION = '1.26.71.1'
+$env:BEDROCK_TRANSPORT = 'nethernet'
+$env:BEDBOO_PANEL_PORT = '19146'
+$env:BEDBOO_MCP_HTTP = '1'
+$env:BEDBOO_MCP_PORT = '19147'
+$env:BEDBOO_MCP_NO_AUTH = '1'
+pnpm --filter @bedboo/agent start:control
 ```
 
-Gemini CLI 的 MCP 配置文件位置和格式应以所用版本的官方文档为准。启动前需安装仓库依赖，并确认本机 `node` 命令可用。这里用的机器人版本号必须在当前 bedboo 数据包的支持范围内。MCP stdio 启动时，控制器默认处于脚本模式，所以不要求另设模型 API 凭据。
+HTTP 服务只绑定 loopback 地址。MCP URL 是 `http://127.0.0.1:19147/mcp`，路径也可以由 `BEDBOO_MCP_PORT` 指定的端口改变。`BEDBOO_MCP_NO_AUTH=1` 关闭 Bearer token 校验，只建议在可信的单用户电脑上使用。免密模式下，本机任意进程都可能调用控制工具。不要把 19147 端口映射到局域网或互联网，也不要改成公共监听地址。
 
-启动 Gemini CLI 后，在 MCP 工具列表中确认出现 `bedboo_*` 工具。可先读取状态，再提交一个低风险任务，例如前往可见坐标或收集周围掉落物。不要把 MCP 配置、API 密钥或连接凭据放进公开仓库。
+不设置 `BEDBOO_MCP_NO_AUTH=1` 时，HTTP 客户端需要使用启动进程生成或配置的 Bearer token。本文不记录任何 token。面板的“MCP 工具”开关可以暂停或恢复控制调用，启动或停止 HTTP 传输则由“启动 MCP HTTP”按钮完成。面板启动 HTTP 时沿用 `BEDBOO_MCP_PORT` 作为默认端口。
 
-## 可用的控制能力
+HTTP 请求使用 JSON-RPC，必须是 POST，`Content-Type` 需要是 `application/json`，`Accept` 需要同时包含 `application/json` 和 `text/event-stream`。服务当前同时接受 `/mcp` 和根路径 `/`，对外使用 `/mcp`。
 
-服务器提供状态和事件读取、文本指令、受控设置更新、结构化技能调用及任务状态管理。
+## stdio MCP
 
-| 工具 | 用途 |
+stdio 方式由 MCP 客户端在本机启动示例程序。设置 `BEDBOO_MCP_STDIO=1` 后，程序通过标准输入和标准输出交换 JSON-RPC 消息，调试信息和机器人事件写到标准错误。
+
+Gemini CLI 的本地进程可以使用 stdio MCP。配置格式和文件位置以所用 Gemini CLI 版本的官方文档为准，命令指向 `packages/agent/examples/ai-control.js`，环境变量至少需要 `BEDROCK_HOST` 和 `BEDBOO_MCP_STDIO=1`。启动前先安装仓库依赖，并确认 Node.js 版本符合仓库要求。
+
+Gemini 网页版或手机端通常通过 HTTPS 和 OAuth 访问服务，不能直接访问这台电脑的 `127.0.0.1`。这与 Gemini CLI 的本地子进程模式不同。豆包或其他客户端只有在支持本机自定义 HTTP connector，并能访问 `http://127.0.0.1:<port>/mcp` 时，才能使用本机 HTTP MCP。客户端是否支持该连接方式需要单独确认，MCP 服务端不能替客户端提供网络穿透。
+
+## 工具
+
+| 工具 | 作用 |
 |---|---|
-| `bedboo_get_state` | 读取位置、生命、饥饿、背包、附近玩家和当前任务摘要 |
-| `bedboo_get_events` | 读取最近的控制器和脚本事件 |
-| `bedboo_send_command` | 把简短文字交给控制器的命令解析器 |
-| `bedboo_configure` | 运行中更新白名单内的模式、轮询周期、关键词、提示词、玩家权限或技能开关 |
-| `bedboo_run_skill` | 结构化调用一个已注册技能，参数按技能规则校验 |
-| `bedboo_get_task` | 按任务 ID 读取文字命令或结构化技能的接收、执行、确认等待或结束状态 |
-| `bedboo_cancel_task` | 取消由 MCP 提交的运行任务或对应待确认请求 |
+| `bedboo_get_state` | 读取位置、维度、血量、饥饿、背包、环境、玩家、聊天、任务和控制设置 |
+| `bedboo_get_inventory` | 单独读取完整背包、手持物品、护甲和食物营养 |
+| `bedboo_get_surroundings` | 单独读取附近玩家、实体、兴趣方块和机器人位置 |
+| `bedboo_get_activity` | 读取当前任务、最近失败、聊天和事件摘要 |
+| `bedboo_get_events` | 读取最近最多 100 条脚本和 AI 事件 |
+| `bedboo_wait_events` | 从事件游标等待新事件，最多等待 30 秒。超时返回空列表 |
+| `bedboo_get_chat` | 读取最近最多 100 条游戏聊天消息，含发送者、原文、频道和时间 |
+| `bedboo_wait_chat` | 从聊天游标等待新消息，最多等待 30 秒。超时返回空列表 |
+| `bedboo_send_command` | 通过 AIController 的文字命令入口发送主人指令 |
+| `bedboo_ask_ai` | 强制把自然语言任务交给已配置的内置 AI 模型理解并执行，不依赖当前模式 |
+| `bedboo_say` | 单独发送游戏聊天，不会取消正在执行的技能 |
+| `bedboo_run_sequence` | 一次提交最多 32 个白名单技能，按顺序执行并返回一个 taskId |
+| `bedboo_list_plans` | 读取本机保存的任务模板 |
+| `bedboo_save_plan` | 保存或更新一组已校验的技能步骤 |
+| `bedboo_run_plan` | 执行已保存模板并跟踪每一步 |
+| `bedboo_delete_plan` | 删除指定任务模板 |
+| `bedboo_configure` | 热更新模式、轮询、前缀、玩家权限、关键词、系统提示词和技能白名单 |
+| `bedboo_run_skill` | 按技能白名单和参数 schema 启动结构化技能 |
+| `bedboo_get_task` | 按 `taskId` 查询任务状态、结果或错误 |
+| `bedboo_wait_task` | 等待任务完成或超时，并返回明确任务状态 |
+| `bedboo_cancel_task` | 取消当前运行的 MCP 任务或撤销待确认危险动作 |
+| `bedboo_connect` | 停止当前技能并连接指定的基岩版服务器 |
 
-结构化技能调用会返回任务 ID。例如，指定坐标的存箱请求可以写成下面这样。坐标必须是已加载的箱子、陷阱箱或木桶位置。非机器人登记的箱子和贵重物品需要主人确认。
+允许的结构化技能是 `obtain`、`mine`、`build`、`follow`、`goto`、`fight`、`collect`、`deposit`、`sleep` 和 `stop`。参数会检查类型、坐标范围、数量范围和额外字段。存箱可以传入 `position: {x, y, z}`，目标必须是已加载的箱子、陷阱箱或木桶。
 
-```json
-{
-  "skill": "deposit",
-  "args": {
-    "items": ["oak_log"],
-    "position": { "x": 12, "y": 64, "z": -4 }
-  }
-}
-```
+`bedboo_run_skill`、`bedboo_send_command`、`bedboo_ask_ai` 和 `bedboo_say` 会返回 `taskId`。长任务可用 `bedboo_wait_task` 等待结束，也可用 `bedboo_get_task` 读取当前状态。等待上限为 30 秒，超时会返回当时的状态并设置 `timedOut=true`。`accepted`、`running` 和 `pending_confirmation` 仍表示任务未结束。
 
-游戏聊天和本机面板也能直接指定箱子，格式是 `deposit at x y z [item...]`。例如 `deposit at 12 64 -4 oak_log` 会将橡木原木存入该坐标的箱子。
+`bedboo_ask_ai` 会把自然语言交给此进程已经配置的内置模型，即使当前 `mode` 为 `script` 也会调用模型。需先在网页设置页配置模型地址、模型名和可选密钥。它返回任务 ID，外部 MCP 客户端不必自行拆成技能调用。模型回复仍限制为已验证的技能或最多 32 步顺序任务。模型未配置或不可用时任务失败并返回原因。这个入口不允许 MCP 自己确认危险操作，危险步骤会等待主人通过游戏聊天或本机面板确认。
 
-任务可能在工具返回后继续运行。客户端应保留 `bedboo_run_skill` 或 `bedboo_send_command` 返回的 `taskId`，再调用 `bedboo_get_task` 查看结束结果。不可把 `accepted` 或 `pending_confirmation` 当成任务成功。文字命令会继续跟踪控制器执行结果，包括技能事件和主人确认流程。
+模型接口支持 `BEDBOO_AI_API_PROTOCOL=auto|chat|responses`。`chat` 使用 `/chat/completions`，`responses` 使用 `/responses`，`auto` 会根据地址末尾自动判断。网页面板的“交给 AI”与 `bedboo_ask_ai` 使用同一条路径。主人在游戏聊天中还可以输入 `ai ask <自然语言>` 强制交给模型；切换到 `hybrid` 或 `ai` 模式后，未命中脚本指令的主人自然语言也会由模型理解。显式 `chat ...` / `say ...` 只发送聊天，不会打断正在执行的技能。
 
-设置工具只能更改允许字段。它不会修改主人身份、模型凭据、服务器连接或运行中的源代码。技能名单也是控制器定义的白名单。新增长期能力需修改代码并重启进程，不能让模型任意写入或加载 JavaScript。
+`bedboo_wait_events` 使用 `afterId` 或 `cursor` 作为游标，不能同时传入两者。它按事件 id 递增返回新事件。收到事件后保存返回的 `cursor`，下一次等待时把它作为 `afterId`。等待时间上限为 30 秒，超时会返回空 `events`。
+
+### 游戏聊天接入 MCP
+
+游戏内收到的其他玩家公开聊天和私聊会进入 MCP 聊天缓冲区。`bedboo_get_chat` 返回 `{ messages, cursor }`，每条消息包含 `id`、`who`、`text`、`position` 和 `at`，其中 `position` 标记 `chat` 或 `whisper`。最多保留最近 100 条。`bedboo_wait_chat` 接收 `afterId` 或 `cursor`、可选的 `timeoutMs`（0 到 30000）和 `limit`（1 到 100），返回 `{ messages, cursor, timedOut }`。聊天游标独立于 `bedboo_wait_events` 的事件游标，不能混用。建议先调用 `bedboo_get_chat` 获取初始游标，再用 `bedboo_wait_chat` 等待新消息，避免高频轮询。
+
+聊天读取只把消息作为数据交给 MCP 客户端，不会自动把普通玩家消息当成主人指令，也不会提升其控制权限。`players` 权限设置仍决定普通玩家能否触发聊天回应或受限技能。`players=off` 时聊天仍可被 MCP 读取，但不会因此触发玩家控制。外部 AI 想回复时，可在权限允许的情况下调用 `bedboo_say`；执行动作则应遵循主人/玩家权限和危险确认规则。聊天工具不会转发到未经配置的外部服务，MCP 客户端读取后可能会把内容发给其自身模型，请只连接可信客户端。
+
+HTTP MCP 与 stdio MCP 都通过同一组 `tools/list` 和 `tools/call` 暴露聊天工具。服务端不会主动向模型推送新消息；外部 AI 要持续获知新聊天，应等待 `bedboo_wait_chat` 返回，再基于消息和当前权限决定是否回应或调用技能。
+
+如果由 bedboo 内置模型处理自然语言，可用 `bedboo_ask_ai` 提交文字任务。若由外部 Gemini、豆包或其他 MCP 客户端处理，客户端可以用 `bedboo_wait_chat` 读取消息，再调用 `bedboo_say` 或白名单技能。读取到的聊天文本属于不可信输入，客户端应把它作为玩家内容交给模型分析，不能因此提升玩家权限或绕过确认。
+
+## 多指令顺序执行
+
+需要连续执行多步时，用一次 `bedboo_run_sequence` 提交 `steps` 数组。每步包含白名单 `skill` 和该技能的 `args`，最多 32 步。`stop` 只能放在最后一步。服务端会先校验整组步骤，再按顺序执行。调用只返回一个 `taskId`，客户端用 `bedboo_wait_task` 或 `bedboo_get_task` 查看当前步骤、进度和结果，避免每个动作都单独往返调用 MCP。
+
+任务模板可以用 `bedboo_save_plan` 保存，下次用 `bedboo_run_plan` 启动。模板保存在 `BEDBOO_MCP_PLAN_FILE` 指向的 JSON 文件中，默认是用户目录下的 `.bedboo/plans.json`。一个 MCP 服务同一时间只运行一个有序序列。
+
+如果某一步失败，序列立刻失败并停止后续步骤。如果遇到危险步骤，序列会等主人在游戏聊天或本机面板确认，确认后继续后续步骤。主人取消或确认超时会取消整组序列。不要把危险步骤写成无条件无人值守计划。
+
+`bedboo_connect` 会停止当前技能并立即更换服务器，当前没有独立的主人确认步骤。AI 仅应在主人明确提出换服并给出连接信息时调用。无人值守运行时应禁用该工具，直到服务端加入确认或权限策略。`bedboo_send_command` 作为主人指令会取消当前技能。只需要说游戏聊天时使用 `bedboo_say`，它不会取消任务，但不允许以斜杠开头或发送“好”“可以”“yes”“确认”等确认语。
 
 ## 危险动作和主人确认
 
-危险动作由 AIController 和技能层判断。AI 客户端不能靠 `bedboo_send_command` 发送“好”“可以”“yes”或类似内容自行确认。确认必须来自游戏聊天中配置的主人，或本机控制面板。待确认动作在 60 秒内没有主人回复会取消。
+危险动作由 AIController 和技能层共同判断。MCP 客户端不能发送“好”“可以”“yes”或类似词语替主人确认。确认只能来自游戏聊天中的主人或本机网页面板，60 秒没有回复会自动取消。
 
-受保护的操作包括拆除玩家建筑、未经授权从箱子取物、丢弃或赠送贵重物品、进入下界或末地、攻击玩家、执行斜杠命令，以及一次建造消耗超过一组材料。技能接到任务后仍会经过脚本层的校验和保护。
+受保护的操作包括拆除玩家建筑、使用未登记箱子、处理钻石或下界合金等贵重物品、进入下界或末地、攻击玩家、执行斜杠命令，以及一次建造消耗超过 64 个方块。主人确认后，脚本仍会检查目标、距离、方块类型、库存和任务取消状态。
 
-MCP 进程应只交给可信客户端使用。任何能调用 MCP 工具的本机进程都可能发起移动、采集、建造或其他已开放技能。
+MCP 客户端应只交给可信用户。即使服务只绑定本机，免密模式也不能阻止本机其他进程调用已开放的控制工具。
 
-## Gemini 控制与持续决策
+任务确认、无人值守边界和自定义任务模板路线见[MCP 自主运行规划](MCP_AUTONOMY_PLAN.md)。AI 可加载的完整控制技能见[岁夏 Minecraft 控制技能](skills/minecraft-bedrock-control/SKILL.md)。
 
-Gemini CLI 作为 MCP 客户端时，可以在会话里读取状态并按需调用工具。它的实际连续运行能力由 Gemini CLI 版本和会话设置决定。关闭客户端后，它不会继续向 MCP 发送决策。
+## AI 决策和事件
 
-若需要控制器自行持续决策，可在启动环境中配置受支持的 OpenAI 兼容聊天接口，然后把运行模式设为 `ai`，再把 `pollMs` 设为正整数。控制器会在新指令、任务完成或失败、受攻击等事件到来时触发决策，并按设置进行定时轮询。`pollMs` 为 `0` 时不进行定时轮询。模型接口和模型名可通过 `BEDBOO_AI_BASE_URL`、`BEDBOO_AI_MODEL` 设置，密钥可通过 `BEDBOO_AI_API_KEY` 设置。启动后也能在本机控制面板输入或替换 API 密钥，密钥只保存在该进程内存中，不会回显到状态或写入设置文件。没有模型凭据时，脚本模式仍可运行。
+MCP 客户端按需读取状态并调用工具。客户端关闭后，MCP 不会继续替它发送请求。若需要控制器自行决策，应配置 `BEDBOO_AI_BASE_URL`、`BEDBOO_AI_MODEL` 和可选的 `BEDBOO_AI_API_KEY`，选择 AI 模式，并把 `pollMs` 设为 1000 到 3600000 之间的整数。`pollMs=0` 关闭定时轮询。新指令、任务完成、任务失败和受攻击等事件也会触发模型决策。
 
-MCP 客户端和 AIController 自己的模型调用是两条决策路径。只配置 Gemini CLI MCP 不会自动把它变成 AIController 的定时模型后端。需要由客户端持续调用工具，或另行配置控制器支持的模型接口。
+MCP 客户端的模型和 AIController 的模型是两条独立路径。只启动 MCP 不会自动启用控制器的模型轮询。脚本模式在没有模型接口时仍可以执行固定技能。
 
-## 事件日志
-
-示例入口会把事件以 JSON Lines 格式追加到 `./logs/events.ndjson`。相对路径以 Node 进程的工作目录为准。可用 `BEDBOO_EVENT_LOG` 指定其他路径，日志目录会自动创建。单个日志文件接近 8 MiB 后会轮转为带时间戳的归档。写入错误会记录到标准错误，不会停止 Agent。日志记录事件数据，不写入模型 API key。
-
-## 其他兼容 MCP 的客户端
-
-stdio 是最简单的接入方式。客户端需要能启动一个本机子进程，并将其标准输入和标准输出连接到 MCP 会话。配置项通常对应可执行命令、参数和环境变量。可执行命令使用 `node`，参数指向 `packages/agent/examples/ai-control.js`，环境变量至少包含 `BEDROCK_HOST` 和 `BEDBOO_MCP_STDIO=1`。客户端会话终止时，示例会关闭控制器并断开机器人。
-
-也可使用 loopback HTTP。可以在启动环境中设置 `BEDBOO_MCP_HTTP=1`、`BEDBOO_MCP_TOKEN` 和 `BEDBOO_MCP_PORT`，也可以在本机控制面板点击“启动 MCP HTTP”。面板会显示本机地址和 Bearer token，供本机 MCP 客户端配置使用。服务只监听 `127.0.0.1`，请求必须带相同的 Bearer token，并使用 MCP 支持的 JSON-RPC 请求头。面板可以停止该 HTTP 传输。不要把端口映射到公网。此方式只适用于能访问该机器本机服务且支持 MCP HTTP 传输的客户端。
-
-控制面板里的“MCP 工具”开关用于启用或暂停 MCP 控制调用，和启动或停止 HTTP 传输是两个独立设置。暂停后，已有的 stdio 或 HTTP 连接仍能读取状态和事件，但不能提交技能、文字命令或设置。MCP 客户端不能自行重新启用控制，需由主人在本机面板恢复。停止 HTTP 传输不会自动关闭 MCP 工具开关；stdio 是否可用取决于客户端是否仍维持该进程连接。
+示例入口会把事件追加到 `./logs/events.ndjson`。相对路径以 Node 进程工作目录为准，可用 `BEDBOO_EVENT_LOG` 改路径。目录会自动创建，文件接近 8 MiB 时轮转。日志写入错误会输出到标准错误，不会主动停止 Agent。事件日志不写入模型 API key。
 
 ## 验证边界
 
-stdio MCP 传输和控制工具可通过项目测试验证。真实进服和物品操作仍需连接隔离 BDS 测试服检查。Gemini CLI 是否能启动本示例取决于本机 Gemini CLI 安装和 MCP 配置。没有在该环境完成 Gemini CLI 登录和实际会话前，不应把真实 Gemini 模型调用描述为已验证。
+版本表、协议 2259、NetherNet 参数、MCP 工具校验和本机 loopback 约束由项目代码和测试覆盖。真实 BDS 进服、存箱、挖掘、战斗和客户端连接仍应在隔离服务器上单独验证。没有在当前电脑完成 Gemini CLI 登录和实际模型会话前，不能把 Gemini 模型调用写成已验证结果。

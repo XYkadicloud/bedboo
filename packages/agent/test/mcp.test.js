@@ -4,7 +4,12 @@ const { describe, it } = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { PassThrough } = require('node:stream')
+const { mkdtemp, rm } = require('node:fs/promises')
+const { tmpdir } = require('node:os')
+const path = require('node:path')
 const { BedbooMcpServer, PROTOCOL_VERSION } = require('../src/mcp')
+const { AIController } = require('../src/ai')
+const { TaskPlanStore } = require('../src/plan-store')
 
 function fakeController () {
   const controller = new EventEmitter()
@@ -14,6 +19,8 @@ function fakeController () {
   controller.controlState = () => ({ mode: 'script', pollMs: 0 })
   controller.pending = null
   controller.currentTask = null
+  controller.spoken = []
+  controller.say = text => controller.spoken.push(text)
   controller.agent = { cancelCurrentTask: reason => { controller.calls.push({ type: 'cancel-agent-task', reason }); return true } }
   controller.panelCommand = (text, options = {}) => {
     if (/^(好|可以|yes|y|确认|ok)$/i.test(text)) throw new Error('test: confirmation came from game owner only')
@@ -107,11 +114,26 @@ describe('MCP control bridge', () => {
     const listed = await server.dispatch({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
     assert.deepEqual(listed.result.tools.map(tool => tool.name), [
       'bedboo_get_state',
+      'bedboo_get_inventory',
+      'bedboo_get_surroundings',
+      'bedboo_get_activity',
       'bedboo_run_skill',
       'bedboo_get_task',
+      'bedboo_wait_task',
       'bedboo_cancel_task',
+      'bedboo_connect',
       'bedboo_get_events',
+      'bedboo_get_chat',
+      'bedboo_wait_events',
+      'bedboo_wait_chat',
+      'bedboo_say',
+      'bedboo_run_sequence',
+      'bedboo_list_plans',
+      'bedboo_save_plan',
+      'bedboo_run_plan',
+      'bedboo_delete_plan',
       'bedboo_send_command',
+      'bedboo_ask_ai',
       'bedboo_configure'
     ])
     const configTool = listed.result.tools.find(tool => tool.name === 'bedboo_configure')
@@ -119,11 +141,152 @@ describe('MCP control bridge', () => {
     assert.deepEqual(configTool.inputSchema.properties.keywords.items.required, ['match', 'command'])
     const state = await call(server, 3, 'bedboo_get_state')
     assert.equal(state.result.structuredContent.self.health, 20)
+    const inventory = await call(server, 31, 'bedboo_get_inventory')
+    assert.deepEqual(inventory.result.structuredContent.inventory, {})
+    const surroundings = await call(server, 32, 'bedboo_get_surroundings')
+    assert.deepEqual(surroundings.result.structuredContent.surroundings, { entities: [], blocks: [] })
+    const activity = await call(server, 33, 'bedboo_get_activity', { limit: 1 })
+    assert.equal(activity.result.structuredContent.events.length, 1)
     const events = await call(server, 4, 'bedboo_get_events', { limit: 1 })
     assert.equal(events.result.structuredContent.events.length, 1)
     const config = await call(server, 5, 'bedboo_configure', { mode: 'hybrid', keywords: [{ match: '跟随', command: 'follow Rin' }] })
     assert.equal(config.result.structuredContent.configured, true)
     assert.equal(controller.calls.length, 1)
+    await server.close()
+  })
+
+  it('runs sequence skills in order and stops at the first failed step', async () => {
+    const controller = fakeController()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const started = await call(server, 1, 'bedboo_run_sequence', {
+      steps: [
+        { skill: 'goto', args: { x: 12, y: 64, z: -2 } },
+        { skill: 'collect', args: {} }
+      ]
+    })
+    const taskId = started.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'succeeded')
+    const decisions = controller.calls.filter(item => item.type === 'decision')
+    assert.deepEqual(decisions.map(item => item.decision.skill), ['goto', 'collect'])
+    assert.deepEqual(server.tasks.get(taskId).result.steps.map(step => step.index), [1, 2])
+
+    const decisionCountBeforeFailure = controller.calls.filter(item => item.type === 'decision').length
+    controller.executeDecision = async decision => {
+      controller.calls.push({ type: 'decision', decision })
+      if (decision.skill === 'goto') throw new Error('path blocked')
+      return { ok: true }
+    }
+    const failed = await call(server, 2, 'bedboo_run_sequence', {
+      steps: [
+        { skill: 'goto', args: { x: 1, y: 64, z: 1 } },
+        { skill: 'collect', args: {} }
+      ]
+    })
+    const failedId = failed.result.structuredContent.taskId
+    await until(() => server.tasks.get(failedId)?.status === 'failed')
+    assert.deepEqual(controller.calls.filter(item => item.type === 'decision').slice(decisionCountBeforeFailure).map(item => item.decision.skill), ['goto'])
+    await server.close()
+  })
+
+  it('validates sequence size, keeps stop last, and exposes JSON-safe progress', async () => {
+    const controller = fakeController()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const tooMany = await call(server, 1, 'bedboo_run_sequence', {
+      steps: Array.from({ length: 33 }, () => ({ skill: 'collect', args: {} }))
+    })
+    assert.equal(tooMany.result.isError, true)
+    assert.match(tooMany.result.content[0].text, /1..32|32/)
+
+    const earlyStop = await call(server, 2, 'bedboo_run_sequence', {
+      steps: [{ skill: 'stop', args: {} }, { skill: 'collect', args: {} }]
+    })
+    assert.equal(earlyStop.result.isError, true)
+    assert.match(earlyStop.result.content[0].text, /stop.*final|最后一步/i)
+
+    const valid = await call(server, 3, 'bedboo_run_sequence', {
+      steps: [{ skill: 'collect', args: {} }, { skill: 'stop', args: {} }]
+    })
+    const validId = valid.result.structuredContent.taskId
+    await until(() => server.tasks.get(validId)?.status === 'succeeded')
+    assert.deepEqual(server.tasks.get(validId).result.steps.map(step => step.skill), ['collect', 'stop'])
+
+    const maximum = await call(server, 4, 'bedboo_run_sequence', {
+      steps: Array.from({ length: 32 }, () => ({ skill: 'collect', args: {} }))
+    })
+    const maximumId = maximum.result.structuredContent.taskId
+    for (let attempt = 0; attempt < 200 && server.tasks.get(maximumId)?.status !== 'succeeded'; attempt++) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    assert.equal(server.tasks.get(maximumId)?.status, 'succeeded')
+    assert.equal(server.tasks.get(maximumId).result.steps.length, 32)
+
+    const pending = await call(server, 5, 'bedboo_run_sequence', {
+      steps: [{ skill: 'fight', args: { target: 'zombie' } }, { skill: 'collect', args: {} }]
+    })
+    const pendingId = pending.result.structuredContent.taskId
+    await until(() => server.tasks.get(pendingId)?.status === 'pending_confirmation')
+    const exposed = server.panelTasks()
+    assert.doesNotThrow(() => JSON.stringify(exposed))
+    assert.equal(Object.hasOwn(exposed.find(task => task.taskId === pendingId), 'stepWaiter'), false)
+    await server.close()
+  })
+
+  it('prevents overlapping sequences and single skills, then cancels the active sequence', async () => {
+    const controller = fakeController()
+    controller.gated = true
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const started = await call(server, 1, 'bedboo_run_sequence', { steps: [{ skill: 'collect', args: {} }] })
+    const taskId = started.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'running')
+    const overlap = await call(server, 2, 'bedboo_run_sequence', { steps: [{ skill: 'sleep', args: {} }] })
+    const skill = await call(server, 3, 'bedboo_run_skill', { skill: 'sleep', args: {} })
+    assert.equal(overlap.result.isError, true)
+    assert.equal(skill.result.isError, true)
+    assert.equal(controller.calls.filter(item => item.type === 'decision').length, 1)
+    const cancelled = await call(server, 4, 'bedboo_cancel_task', { taskId })
+    assert.equal(cancelled.result.structuredContent.cancelled, true)
+    controller.releases.shift()()
+    await until(() => server.tasks.get(taskId)?.status === 'cancelled')
+    await server.close()
+  })
+
+  it('resumes a sequence after the owner confirms its dangerous step', async () => {
+    const controller = fakeController()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const started = await call(server, 1, 'bedboo_run_sequence', {
+      steps: [
+        { skill: 'fight', args: { target: 'zombie' } },
+        { skill: 'collect', args: {} }
+      ]
+    })
+    const taskId = started.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'pending_confirmation')
+    assert.deepEqual(controller.calls.filter(item => item.type === 'decision').map(item => item.decision.skill), ['fight'])
+    controller.pending = null
+    controller.emit('confirmation-cleared', { skill: 'fight', args: { target: 'zombie' }, reason: 'accepted' })
+    await controller._enqueue(() => controller.executeDecision({ action: 'skill', skill: 'fight', args: { target: 'zombie' } }, { confirmed: true, source: 'chat' }))
+    await until(() => server.tasks.get(taskId)?.status === 'succeeded')
+    assert.deepEqual(server.tasks.get(taskId).result.steps.map(step => step.skill), ['fight', 'collect'])
+    await server.close()
+  })
+
+  it('persists, lists, runs and deletes MCP plan templates', async t => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'bedboo-mcp-plans-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const controller = fakeController()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789', planStore: new TaskPlanStore(path.join(directory, 'plans.json')) })
+    const saved = await call(server, 1, 'bedboo_save_plan', {
+      plan: { name: 'starter', description: 'Gather and move', steps: [{ skill: 'collect', args: {} }] }
+    })
+    assert.equal(saved.result.structuredContent.saved, true)
+    assert.equal((await call(server, 2, 'bedboo_list_plans')).result.structuredContent.plans.length, 1)
+    const started = await call(server, 3, 'bedboo_run_plan', { name: 'starter' })
+    const taskId = started.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'succeeded')
+    assert.equal(server.tasks.get(taskId).result.steps[0].skill, 'collect')
+    const deleted = await call(server, 4, 'bedboo_delete_plan', { name: 'starter' })
+    assert.equal(deleted.result.structuredContent.deleted, true)
+    assert.equal((await call(server, 5, 'bedboo_list_plans')).result.structuredContent.plans.length, 0)
     await server.close()
   })
 
@@ -138,6 +301,160 @@ describe('MCP control bridge', () => {
     const task = await call(server, 2, 'bedboo_get_task', { taskId })
     assert.equal(task.result.structuredContent.status, 'succeeded')
     assert.deepEqual(task.result.structuredContent.result, { ok: true })
+    await server.close()
+  })
+
+  it('waits for a task to finish and reports the current state on timeout', async () => {
+    const controller = fakeController()
+    controller.gated = true
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const started = await call(server, 1, 'bedboo_run_skill', { skill: 'collect', args: {} })
+    const taskId = started.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'running')
+    const timeout = await call(server, 2, 'bedboo_wait_task', { taskId, timeoutMs: 5 })
+    assert.equal(timeout.result.structuredContent.completed, false)
+    assert.equal(timeout.result.structuredContent.timedOut, true)
+    assert.equal(timeout.result.structuredContent.task.status, 'running')
+
+    const waiting = call(server, 3, 'bedboo_wait_task', { taskId, timeoutMs: 1000 })
+    controller.releases.shift()()
+    const completed = await waiting
+    assert.equal(completed.result.structuredContent.completed, true)
+    assert.equal(completed.result.structuredContent.timedOut, false)
+    assert.equal(completed.result.structuredContent.task.status, 'succeeded')
+    await server.close()
+  })
+
+  it('waits for ordered new events using a cursor and returns empty events on timeout', async () => {
+    const controller = fakeController()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const initial = await call(server, 1, 'bedboo_wait_events', { cursor: 0, timeoutMs: 0 })
+    const cursor = initial.result.structuredContent.cursor
+    assert.equal(initial.result.structuredContent.events.length, 2)
+    assert.ok(initial.result.structuredContent.events[0].id < initial.result.structuredContent.events[1].id)
+
+    const waiting = call(server, 2, 'bedboo_wait_events', { afterId: cursor, timeoutMs: 1000 })
+    const event = { type: 'pickup', item: 'oak_log' }
+    controller.emit('event', event)
+    const result = await waiting
+    assert.deepEqual(result.result.structuredContent.events[0].event, event)
+    assert.equal(result.result.structuredContent.events[0].id, cursor + 1)
+
+    const timeout = await call(server, 3, 'bedboo_wait_events', { cursor: result.result.structuredContent.cursor, timeoutMs: 5 })
+    assert.deepEqual(timeout.result.structuredContent.events, [])
+    assert.equal(timeout.result.structuredContent.timedOut, true)
+    const invalid = await call(server, 4, 'bedboo_wait_events', { afterId: 1, cursor: 1, timeoutMs: 0 })
+    assert.equal(invalid.result.isError, true)
+    await server.close()
+  })
+
+  it('exposes bounded game chat history and waits for messages with an independent cursor', async () => {
+    const controller = fakeController()
+    controller.chat = [{ who: 'Rin', text: '你好', position: 'chat', at: 1234, privateData: 'must not leak' }]
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const initial = await call(server, 1, 'bedboo_get_chat', { limit: 10 })
+    assert.deepEqual(initial.result.structuredContent.messages[0], { id: 1, who: 'Rin', text: '你好', position: 'chat', at: 1234 })
+    assert.equal(initial.result.structuredContent.cursor, 1)
+    assert.equal(JSON.stringify(initial.result.structuredContent).includes('must not leak'), false)
+
+    const waiting = call(server, 2, 'bedboo_wait_chat', { afterId: 1, timeoutMs: 1000 })
+    const next = { who: 'Mina', text: '请收一下掉落物', position: 'chat', at: 2345 }
+    controller.emit('chat', next)
+    const arrived = await waiting
+    assert.deepEqual(arrived.result.structuredContent.messages, [{ id: 2, ...next }])
+    assert.equal(arrived.result.structuredContent.cursor, 2)
+    const empty = await call(server, 3, 'bedboo_wait_chat', { cursor: 2, timeoutMs: 5 })
+    assert.deepEqual(empty.result.structuredContent.messages, [])
+    assert.equal(empty.result.structuredContent.timedOut, true)
+    const latest = await call(server, 4, 'bedboo_get_chat', { limit: 1 })
+    assert.equal(latest.result.structuredContent.messages[0].who, 'Mina')
+    assert.equal((await call(server, 5, 'bedboo_wait_chat', { cursor: 1, afterId: 1 })).result.isError, true)
+    assert.equal((await call(server, 6, 'bedboo_get_chat', { limit: 101 })).result.isError, true)
+
+    server.setEnabled(false)
+    assert.equal((await call(server, 7, 'bedboo_get_chat')).result.structuredContent.messages.length, 2)
+    await server.close()
+  })
+
+  it('routes natural language to the configured AI regardless of script mode', async () => {
+    const controller = fakeController()
+    let received
+    controller.panelCommand = (text, options = {}) => {
+      received = { text, forceAi: options.forceAi }
+      options.onStart?.()
+      return Promise.resolve({ action: 'wait' })
+    }
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const started = await call(server, 1, 'bedboo_ask_ai', { text: '帮我把脚边掉落的木头捡起来' })
+    const taskId = started.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'succeeded')
+    assert.deepEqual(received, { text: '帮我把脚边掉落的木头捡起来', forceAi: true })
+    assert.equal(server.tasks.get(taskId).kind, 'ai-command')
+    assert.equal((await call(server, 2, 'bedboo_ask_ai', { text: '/say no' })).result.isError, true)
+    assert.equal((await call(server, 3, 'bedboo_ask_ai', { text: 'yes' })).result.isError, true)
+    await server.close()
+  })
+
+  it('uses the real AI controller for natural-language chat and task requests from MCP', async () => {
+    const bot = new EventEmitter()
+    const spoken = []
+    const ran = []
+    bot.username = 'Bedboo'
+    bot.chat = text => spoken.push(text)
+    bot.players = {}
+    bot.entities = {}
+    bot.entity = { position: { x: 0, y: 64, z: 0, distanceTo: () => 0 } }
+    bot.inventory = { items: () => [], slots: [] }
+    bot.registry = { blocksByName: {}, itemsByName: {}, foodsByName: {} }
+    const agent = new EventEmitter()
+    agent.bot = bot
+    agent.run = async (skill, args) => { ran.push({ skill, args }); return { skill, args } }
+    agent.cancelCurrentTask = () => true
+    const controller = new AIController(agent, {
+      mode: 'script',
+      llm: async ({ command }) => command.includes('掉落物')
+        ? { action: 'skill', skill: 'collect', args: {} }
+        : { action: 'chat', say: '你好，我在' }
+    }).start()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const chat = await call(server, 1, 'bedboo_ask_ai', { text: '你好呀' })
+    const chatTaskId = chat.result.structuredContent.taskId
+    await until(() => server.tasks.get(chatTaskId)?.status === 'succeeded')
+    assert.deepEqual(spoken, ['你好，我在'])
+    const task = await call(server, 2, 'bedboo_ask_ai', { text: '帮我捡附近掉落物' })
+    const taskId = task.result.structuredContent.taskId
+    await until(() => server.tasks.get(taskId)?.status === 'succeeded')
+    assert.deepEqual(ran, [{ skill: 'collect', args: {} }])
+    assert.equal(server.tasks.get(taskId).result.skill, 'collect')
+    await server.close()
+    controller.stop()
+  })
+
+  it('sends chat without cancelling a running skill and blocks confirmations and slash commands', async () => {
+    const controller = fakeController()
+    controller.gated = true
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
+    const running = await call(server, 1, 'bedboo_run_skill', { skill: 'collect', args: {} })
+    const runningId = running.result.structuredContent.taskId
+    await until(() => server.tasks.get(runningId)?.status === 'running')
+    const cancelCallsBefore = controller.calls.filter(item => item.type === 'cancel-agent-task').length
+
+    const say = await call(server, 2, 'bedboo_say', { text: '你好，岁夏' })
+    const sayId = say.result.structuredContent.taskId
+    assert.equal(say.result.structuredContent.status, 'succeeded')
+    assert.deepEqual(controller.spoken, ['你好，岁夏'])
+    assert.equal(controller.calls.filter(item => item.type === 'cancel-agent-task').length, cancelCallsBefore)
+    const sayTask = await call(server, 3, 'bedboo_wait_task', { taskId: sayId, timeoutMs: 0 })
+    assert.equal(sayTask.result.structuredContent.task.status, 'succeeded')
+
+    const slash = await call(server, 4, 'bedboo_say', { text: '/op Rin' })
+    const confirmation = await call(server, 5, 'bedboo_say', { text: 'yes' })
+    assert.equal(slash.result.isError, true)
+    assert.equal(confirmation.result.isError, true)
+    assert.deepEqual(controller.spoken, ['你好，岁夏'])
+
+    controller.releases.shift()()
+    await until(() => server.tasks.get(runningId)?.status === 'succeeded')
     await server.close()
   })
 
@@ -323,7 +640,8 @@ describe('MCP control bridge', () => {
   })
 
   it('serves only authenticated loopback HTTP requests', async t => {
-    const server = new BedbooMcpServer(fakeController(), { token: 'test-token-123456789' })
+    const controller = fakeController()
+    const server = new BedbooMcpServer(controller, { token: 'test-token-123456789' })
     await server.startHttp({ host: '127.0.0.1', port: 0 })
     t.after(() => server.close())
     const request = token => fetch(server.url, {
@@ -333,6 +651,31 @@ describe('MCP control bridge', () => {
     })
     assert.equal((await request('wrong')).status, 401)
     const response = await request('test-token-123456789')
+    assert.equal(response.status, 200)
+    assert.deepEqual((await response.json()).result, {})
+
+    controller.emit('chat', { who: 'Rin', text: '继续采集木头', position: 'chat', at: 3456 })
+    const chatResponse = await fetch(server.url, {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-token-123456789', 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bedboo_get_chat', arguments: { limit: 10 } } })
+    })
+    assert.equal(chatResponse.status, 200)
+    const chat = await chatResponse.json()
+    assert.deepEqual(chat.result.structuredContent.messages, [{ id: 1, who: 'Rin', text: '继续采集木头', position: 'chat', at: 3456 }])
+  })
+
+  it('supports an opt-in no-auth MCP endpoint on loopback at /mcp', async t => {
+    const server = new BedbooMcpServer(fakeController(), { noAuth: true })
+    await assert.rejects(server.startHttp({ host: '0.0.0.0', port: 0 }), /loopback/)
+    await server.startHttp({ host: '127.0.0.1', port: 0 })
+    t.after(() => server.close())
+    assert.equal(new URL(server.url).pathname, '/mcp')
+    const response = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} })
+    })
     assert.equal(response.status, 200)
     assert.deepEqual((await response.json()).result, {})
   })

@@ -18,14 +18,22 @@
     <div class="top-actions"><button class="icon-button" id="refresh-button" type="button" title="立即刷新状态" aria-label="立即刷新">↻</button><span class="live-label"><span></span>实时反馈</span></div>
   </header>
 
+  <nav class="tab-nav" aria-label="控制面板页面">
+    <button type="button" class="tab-button active" data-tab="overview">总览</button>
+    <button type="button" class="tab-button" data-tab="inventory">背包</button>
+    <button type="button" class="tab-button" data-tab="nearby">周边地图</button>
+    <button type="button" class="tab-button" data-tab="events">事件任务</button>
+    <button type="button" class="tab-button" data-tab="settings">设置控制</button>
+  </nav>
+
   <main id="top">
-    <section class="hero">
-      <div class="hero-copy"><div class="eyebrow"><span class="sparkle">✳</span> SURVIVAL · CONTROL ROOM</div><h1>你好，<em>岁夏</em><span class="cursor">_</span></h1><p>看见状态，调整规则，随时接过控制权。</p></div>
+    <section class="hero" data-page="overview">
+      <div class="hero-copy"><div class="eyebrow"><span class="sparkle">✳</span> 生存状态 · 控制中心</div><h1>你好，<em>岁夏</em><span class="cursor">_</span></h1><p>看见状态，调整规则，随时接过控制权。</p></div>
       <div class="hero-bot" aria-hidden="true"><div class="bot-halo"></div><div class="bot-pixel"><span class="bot-ear left"></span><span class="bot-ear right"></span><span class="bot-face"><i></i><i></i><b></b></span><span class="bot-body"></span></div><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div></div>
       <div class="hero-meta"><span class="meta-caption">当前控制</span><strong id="hero-mode">脚本模式</strong><span class="meta-caption" id="hero-task">等待状态同步…</span></div>
     </section>
 
-    <section class="status-grid" aria-label="机器人状态">
+    <section class="status-grid" data-page="overview" aria-label="机器人状态">
       <article class="status-card location-card"><div class="card-kicker"><span class="mini-icon">⌖</span>位置与维度</div><div class="location-value" id="position">—, —, —</div><div class="dimension-row"><span class="dimension-dot"></span><span id="dimension">等待连接</span></div></article>
       <article class="status-card vital-card"><div class="card-kicker"><span class="mini-icon heart">♥</span>生命</div><div class="stat-number"><span id="health">—</span><small>HP</small></div><div class="meter"><span id="health-meter"></span></div><div class="vital-foot"><span>饥饿</span><b id="hunger">—</b><span class="food-icons" id="food-meter" aria-hidden="true"></span></div></article>
       <article class="status-card compact-status-card"><div class="card-kicker"><span class="mini-icon air-icon">◌</span>氧气</div><div class="stat-number"><span id="oxygen">未提供</span><small id="oxygen-unit"></small></div><div class="meter"><span id="oxygen-meter"></span></div><div class="status-caption" id="oxygen-caption">状态接口未提供氧气值</div></article>
@@ -37,14 +45,28 @@
 
     <section class="control-layout">
       <div class="main-column">
-        <article class="panel command-panel">
-          <div class="panel-heading"><div><div class="section-eyebrow">DIRECT CONTROL</div><h2>发出指令</h2></div><span class="key-hint">回车发送 <kbd>↵</kbd></span></div>
+        <article class="panel command-panel" data-page="overview">
+          <div class="panel-heading"><div><div class="section-eyebrow">机器人操作</div><h2>发出指令</h2></div><span class="key-hint">回车发送 <kbd>↵</kbd></span></div>
           <form id="command-form" class="command-form"><span class="command-prompt">›</span><input id="command-input" autocomplete="off" maxlength="240" placeholder="例如：follow Steve、mine iron 8、goto 12 64 -8" aria-label="发送机器人指令"><button type="submit" class="send-button">发送 <span>↗</span></button></form>
           <div class="quick-actions"><button type="button" class="quick-button confirm-action" data-command="好"><span>✓</span>确认待执行</button><button type="button" class="quick-button" data-command="取消"><span>×</span>取消确认</button><button type="button" class="quick-button stop-action" data-command="stop"><span>■</span>停止任务</button><button type="button" class="quick-button" id="pause-button"><span>Ⅱ</span>暂停决策</button><span class="quick-note" id="pending-note">安全操作会先等待主人确认</span></div>
         </article>
 
-        <article class="panel settings-panel">
-          <div class="panel-heading"><div><div class="section-eyebrow">LIVE CONFIGURATION</div><h2>控制方式<span class="unsaved-dot" id="unsaved-dot" hidden></span></h2></div><span class="live-edit">● 修改即时生效</span></div>
+        <article class="panel server-connection-panel" data-page="settings">
+          <div class="panel-heading"><div><div class="section-eyebrow">服务器</div><h2>游戏服务器连接</h2></div><span class="connection-state-chip" id="connection-state-chip">读取连接状态…</span></div>
+          <div class="connection-fields">
+            <label class="field"><span>服务器地址</span><input id="connection-host" maxlength="253" autocomplete="off" spellcheck="false" placeholder="例如 127.0.0.1 或 play.example.net"></label>
+            <label class="field"><span>端口</span><input id="connection-port" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="19132"></label>
+            <label class="field"><span>Bedrock 版本</span><input id="connection-version" maxlength="32" autocomplete="off" spellcheck="false" placeholder="1.26.71.1"></label>
+            <label class="field"><span>传输方式</span><select id="connection-transport"><option value="nethernet">NetherNet</option><option value="raknet">RakNet</option><option value="bedd">BeDD</option></select></label>
+          </div>
+          <div class="connection-current" id="connection-current">当前连接：等待状态数据</div>
+          <div class="connection-actions"><button type="button" class="save-button" id="connect-server">连接 / 切换服务器</button><button type="button" class="save-button secondary-button" id="reconnect-server">重连当前服务器</button></div>
+          <p class="connection-warning">切换会断开当前游戏连接，并取消正在执行的任务。请确认目标服务器地址和版本正确。连接失败时会显示后端返回的原因。</p>
+          <div class="connection-feedback" id="connection-feedback" role="status" aria-live="polite">等待连接状态</div>
+        </article>
+
+        <article class="panel settings-panel" data-page="settings">
+          <div class="panel-heading"><div><div class="section-eyebrow">运行设置</div><h2>控制方式<span class="unsaved-dot" id="unsaved-dot" hidden></span></h2></div><span class="live-edit">● 修改即时生效</span></div>
           <div class="mode-options" role="radiogroup" aria-label="控制模式">
             <label class="mode-option"><input type="radio" name="mode" value="script"><span class="mode-symbol">⌘</span><span><b>脚本</b><small>稳定执行 · 零 AI 调用</small></span><span class="radio-mark"></span></label>
             <label class="mode-option"><input type="radio" name="mode" value="hybrid"><span class="mode-symbol hybrid-symbol">◈</span><span><b>混合</b><small>固定规则优先 · 模糊指令交给 AI</small></span><span class="radio-mark"></span></label>
@@ -69,26 +91,27 @@
             <label><input type="checkbox" data-skill="stop"><span class="checkmark"></span><b>停止</b><small>stop</small></label>
           </div></div>
           <div class="advanced-grid">
-            <label class="field"><span>模型服务地址 <small>OpenAI 兼容 /chat/completions 地址</small></span><input id="base-url" data-config="baseUrl" inputmode="url" placeholder="由启动配置提供时可留空"></label>
+            <label class="field"><span>模型服务地址 <small>支持 OpenAI Chat Completions 或 Responses</small></span><input id="base-url" data-config="baseUrl" inputmode="url" placeholder="例如 https://api.example.com/v1"></label>
             <label class="field"><span>模型名称 <small>兼容 OpenAI 的模型 ID</small></span><input id="model-name" data-config="model" placeholder="例如服务端配置的模型 ID"></label>
+            <label class="field"><span>模型协议 <small>自动会根据地址末尾 /responses 判断</small></span><select id="api-protocol" data-config="apiProtocol"><option value="auto">自动判断</option><option value="chat">Chat Completions</option><option value="responses">Responses</option></select></label>
             <label class="field"><span>模型 API 密钥 <small>只在本机运行期间保存在内存</small></span><input id="api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="留空保持当前密钥"></label>
             <label class="field"><span>关键词规则 <small>文字包含关键词就匹配，多个写多条</small></span><textarea id="keyword-rules" data-config="keywords" rows="5" spellcheck="false" placeholder='[{"match":"跟着我","command":"follow {player}"},{"match":"跟我走","command":"follow {player}"}]'></textarea></label>
             <label class="field"><span>系统提示词 <small>修改后下次 AI 决策生效</small></span><textarea id="system-prompt" data-config="systemPrompt" rows="5" spellcheck="false" placeholder="定义岁夏如何理解指令与选择技能"></textarea></label>
           </div>
           <div class="settings-footer"><span id="model-status"><span class="status-led"></span>正在读取 AI 配置</span><div class="settings-actions"><label class="mcp-toggle" title="需要启动 MCP 传输后才能启用工具"><input id="mcp-enabled" type="checkbox" data-config="mcpEnabled"><span class="checkmark"></span><span>MCP 工具 <small id="mcp-status">检查传输状态…</small></span></label><button type="button" id="mcp-transport" class="save-button secondary-button">启动 MCP HTTP</button><button type="button" id="test-ai" class="save-button secondary-button">测试 AI</button><button type="button" id="save-config" class="save-button">应用设置 <span>→</span></button></div></div>
-          <details id="mcp-connection" class="mcp-connection" hidden><summary>本机 MCP 连接信息</summary><div><span>地址</span><code id="mcp-url"></code></div><div><span>Bearer token</span><code id="mcp-token"></code></div><button type="button" id="mcp-copy" class="save-button secondary-button">复制连接信息</button></details>
+          <details id="mcp-connection" class="mcp-connection" hidden><summary>本机 MCP 连接信息</summary><div><span>地址</span><code id="mcp-url"></code></div><div><span id="mcp-auth-label">Bearer token</span><code id="mcp-token"></code></div><button type="button" id="mcp-copy" class="save-button secondary-button">复制连接信息</button></details>
           <div id="test-ai-result" class="test-ai-result" aria-live="polite"></div>
         </article>
 
-        <article class="panel environment-panel"><div class="panel-heading"><div><div class="section-eyebrow">NEARBY WORLD</div><h2>附近环境</h2></div><span class="environment-count" id="environment-count">等待数据</span></div><div class="environment-list" id="environment-list"><div class="empty-state">等待附近实体与方块数据</div></div><p class="data-limit-note">数据范围由机器人状态接口限制，危险标记来自脚本识别结果。</p></article>
+        <article class="panel environment-panel" data-page="nearby"><div class="panel-heading"><div><div class="section-eyebrow">周围环境</div><h2>周边地图</h2></div><span class="environment-count" id="environment-count">等待数据</span></div><canvas id="minimap" class="minimap" width="640" height="360" aria-label="机器人周边小地图"></canvas><div class="map-legend"><span><i class="legend-self"></i>机器人</span><span><i class="legend-player"></i>玩家</span><span><i class="legend-entity"></i>实体</span><span><i class="legend-block"></i>方块</span></div><div class="environment-list" id="environment-list"><div class="empty-state">等待附近实体与方块数据</div></div><p class="data-limit-note">地图范围约 16 格，方块范围约 8 格。危险实体会用红色标记。</p></article>
 
-        <article class="panel events-panel"><div class="panel-heading"><div><div class="section-eyebrow">ACTIVITY STREAM</div><h2>事件记录</h2></div><span class="event-count" id="event-count">0 条</span></div><div class="list-tools event-tools"><label class="search-box"><span>⌕</span><input id="event-search" type="search" placeholder="搜索事件内容" aria-label="搜索事件内容"></label><select id="event-filter" aria-label="筛选事件"><option value="all">全部事件</option><option value="danger">危险与生存</option><option value="task">任务事件</option><option value="error">错误与安全</option></select></div><div class="event-list" id="event-list"><div class="empty-state"><span>◌</span>等待机器人事件…</div></div></article>
+        <article class="panel events-panel" data-page="events"><div class="panel-heading"><div><div class="section-eyebrow">运行记录</div><h2>事件与任务</h2></div><span class="event-count" id="event-count">0 条</span></div><section class="sequence-panel" aria-label="顺序任务"><div class="sequence-heading"><div><b>顺序任务</b><small id="sequence-status">暂无顺序任务</small></div><button type="button" class="secondary-button sequence-cancel" id="cancel-sequence" disabled>取消当前序列</button></div><div class="sequence-current" id="sequence-current">一次提交的多条技能会在这里按顺序显示</div><div class="sequence-steps" id="sequence-steps"></div></section><div class="list-tools event-tools"><label class="search-box"><span>⌕</span><input id="event-search" type="search" placeholder="搜索事件内容" aria-label="搜索事件内容"></label><select id="event-filter" aria-label="筛选事件"><option value="all">全部事件</option><option value="danger">危险与生存</option><option value="task">任务事件</option><option value="error">错误与安全</option></select></div><div class="event-list" id="event-list"><div class="empty-state"><span>◌</span>等待机器人事件…</div></div></article>
       </div>
 
       <aside class="side-column">
-        <article class="panel inventory-panel"><div class="panel-heading compact-heading"><div><div class="section-eyebrow">ON HAND</div><h2>背包</h2></div><span class="inventory-total" id="inventory-total">— 种</span></div><div class="held-item" id="held-card"><div class="item-cube">▰</div><div><small>主手</small><b id="held-side">空手</b></div><span>↗</span></div><div class="list-tools inventory-tools"><label class="search-box"><span>⌕</span><input id="inventory-search" type="search" placeholder="搜索物品" aria-label="搜索背包物品"></label><select id="inventory-sort" aria-label="背包排序"><option value="count-desc">数量从多到少</option><option value="name-asc">名称 A–Z</option><option value="count-asc">数量从少到多</option></select></div><div class="inventory-list" id="inventory-list"><div class="empty-state">等待背包信息</div></div><p class="data-limit-note" id="inventory-limit">显示全部背包物品，按同类合并数量</p><div class="nutrition-card"><div class="nutrition-heading"><b>食物估值</b><span id="food-choice">等待数据</span></div><div class="nutrition-list" id="nutrition-list"><span>等待食物数据</span></div></div></article>
-        <article class="panel players-panel"><div class="panel-heading compact-heading"><div><div class="section-eyebrow">NEARBY PLAYERS</div><h2>玩家 <span class="player-count" id="player-count">0</span></h2></div><span class="permission-chip" id="permission-chip">互动关闭</span></div><div class="players-list" id="players-list"><div class="empty-state">当前没有玩家数据</div></div><div class="player-shortcut"><label for="player-select">快速跟随</label><div><select id="player-select" aria-label="选择跟随玩家"><option value="">选择玩家</option></select><button type="button" id="follow-button">跟随</button></div><small>主人可随时通过聊天或面板接管</small></div></article>
-        <article class="panel chat-panel"><div class="panel-heading compact-heading"><div><div class="section-eyebrow">IN-GAME CHAT</div><h2>游戏聊天</h2></div><span class="chat-live"><i></i>同步中</span></div><div class="chat-list" id="chat-list"><div class="empty-state">暂无聊天记录</div></div><form class="chat-form" id="chat-form"><input id="chat-input" maxlength="160" placeholder="以岁夏的身份说话…" aria-label="机器人游戏聊天"><button type="submit" aria-label="发送游戏聊天">↗</button></form></article>
+        <article class="panel inventory-panel" data-page="inventory"><div class="panel-heading compact-heading"><div><div class="section-eyebrow">物品</div><h2>完整背包</h2></div><span class="inventory-total" id="inventory-total">— 种</span></div><div class="held-item" id="held-card"><div class="item-cube">▰</div><div><small>主手</small><b id="held-side">空手</b></div><span>↗</span></div><div class="list-tools inventory-tools"><label class="search-box"><span>⌕</span><input id="inventory-search" type="search" placeholder="搜索中文名或英文 ID" aria-label="搜索背包物品"></label><select id="inventory-sort" aria-label="背包排序"><option value="count-desc">数量从多到少</option><option value="name-asc">名称 A–Z</option><option value="count-asc">数量从少到多</option></select></div><div class="inventory-list inventory-full-list" id="inventory-list"><div class="empty-state">等待背包信息</div></div><p class="data-limit-note" id="inventory-limit">显示全部背包物品，数量按同类合并</p><div class="nutrition-card"><div class="nutrition-heading"><b>食物估值</b><span id="food-choice">等待数据</span></div><div class="nutrition-list" id="nutrition-list"><span>等待食物数据</span></div></div></article>
+        <article class="panel players-panel" data-page="overview"><div class="panel-heading compact-heading"><div><div class="section-eyebrow">在线情况</div><h2>在线玩家 <span class="player-count" id="player-count">0</span></h2></div><span class="permission-chip" id="permission-chip">互动关闭</span></div><div class="players-list" id="players-list"><div class="empty-state">当前没有玩家数据</div></div><div class="player-shortcut"><label for="player-select">快速跟随</label><div><select id="player-select" aria-label="选择跟随玩家"><option value="">选择玩家</option></select><button type="button" id="follow-button">跟随</button></div><small>主人可随时通过聊天或面板接管</small></div></article>
+        <article class="panel chat-panel" data-page="overview"><div class="panel-heading compact-heading"><div><div class="section-eyebrow">最近消息</div><h2>游戏聊天</h2></div><span class="chat-live"><i></i>同步中</span></div><div class="chat-list" id="chat-list"><div class="empty-state">暂无聊天记录</div></div><form class="chat-form" id="chat-form"><input id="chat-input" maxlength="160" placeholder="以岁夏的身份说话，或让 AI 帮你执行任务…" aria-label="机器人游戏聊天或 AI 指令"><button type="submit" aria-label="发送普通游戏聊天">发言</button><button type="button" class="chat-ai-button" id="chat-ai-button" aria-label="交给 AI 理解并处理">交给 AI</button></form><p class="chat-help">“发言”直接发送原文；“交给 AI”让模型理解并选择聊天回复或受控技能。</p></article>
       </aside>
     </section>
     <footer><span>岁夏 · 本机控制台</span><span>只发送控制指令，不暴露模型密钥</span></footer>

@@ -59,6 +59,7 @@ async function execute (bot, step, { signal }) {
 /** animals the bot could not get at (per bot: entity id → until) */
 const unreachablePrey = new WeakMap()
 function preyOk (bot, e) {
+  if (!e || e.type === 'player' || e === bot.entity) return false
   const until = unreachablePrey.get(bot)?.get(e.id)
   return !(until > Date.now())
 }

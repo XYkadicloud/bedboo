@@ -18,6 +18,45 @@ function fakeBot () {
 }
 
 describe('Agent retry and cancellation controls', () => {
+  it('stop removes every listener registered by start and is idempotent', async () => {
+    const bot = fakeBot()
+    bot._client = new EventEmitter()
+    bot.pathfinder = { setMovements () {}, setGoal () {} }
+    const agent = new Agent({ bot, safety: false, autoEat: false, keepFed: false })
+    agent.started = true
+    agent._listen(bot, 'health', () => {})
+    agent._listen(bot, 'death', () => {})
+    agent._listen(bot, 'diggingAborted', () => {})
+    agent._listen(bot, 'blockUpdate', () => {}, { prepend: true })
+    agent._listen(bot, 'kicked', () => {})
+    agent._listen(bot, 'end', () => {})
+    agent._listen(bot._client, 'death_info', () => {})
+    const listenerCount = bot.listenerCount('health') + bot.listenerCount('death') + bot.listenerCount('diggingAborted') + bot.listenerCount('blockUpdate') + bot.listenerCount('kicked') + bot.listenerCount('end') + bot._client.listenerCount('death_info')
+    assert.ok(listenerCount > 0)
+    await Promise.all([agent.stop(), agent.stop()])
+    assert.strictEqual(bot.listenerCount('health'), 0)
+    assert.strictEqual(bot.listenerCount('death'), 0)
+    assert.strictEqual(bot.listenerCount('diggingAborted'), 0)
+    assert.strictEqual(bot.listenerCount('blockUpdate'), 0)
+    assert.strictEqual(bot.listenerCount('kicked'), 0)
+    assert.strictEqual(bot.listenerCount('end'), 0)
+    assert.strictEqual(bot._client.listenerCount('death_info'), 0)
+  })
+
+  it('start failure removes spawn wait listeners and closes the bot', async () => {
+    const bot = fakeBot()
+    bot._client = new EventEmitter()
+    bot.quit = reason => { bot.emit('end', reason) }
+    const agent = new Agent({ bot, safety: false, autoEat: false })
+    agent._start = async () => {
+      agent._listen(bot, 'health', () => {})
+      throw new Error('plugin setup failed')
+    }
+    await assert.rejects(agent.start(), /plugin setup failed/)
+    assert.strictEqual(bot.listenerCount('health'), 0)
+    assert.strictEqual(agent.started, false)
+  })
+
   it('retries transient errors at most maxRetries times', async () => {
     let attempts = 0
     const agent = new Agent({

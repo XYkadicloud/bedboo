@@ -190,6 +190,10 @@ class Agent extends EventEmitter {
     this.safety = null
     this._taskControllers = new Set()
     this._attemptControllers = new Set()
+    this._botListeners = []
+    this.started = false
+    this._starting = null
+    this._stopping = null
     this._log = this.opts.log ?? (() => {})
   }
 
@@ -201,15 +205,40 @@ class Agent extends EventEmitter {
   }
 
   async start () {
+    if (this.started) return this
+    if (this._starting) return this._starting
+    this._starting = this._start()
+    try {
+      return await this._starting
+    } catch (error) {
+      await this._cleanupLifecycle(error).catch(() => {})
+      throw error
+    } finally {
+      this._starting = null
+    }
+  }
+
+  async _start () {
     this.startedAt = Date.now()
     if (!this.bot) {
       const bedboo = require('bedboo')
       this.bot = bedboo.createBot({ host: this.opts.host, port: this.opts.port, username: this.opts.username, ...this.opts.botOptions })
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('the bot did not spawn within 90 s')), 90000)
-        this.bot.once('spawn', () => { clearTimeout(timer); resolve() })
-        this.bot.once('end', (reason) => { clearTimeout(timer); reject(new Error(`the bot disconnected before spawning: ${reason}`)) })
-        this.bot.once('kicked', (reason) => { clearTimeout(timer); reject(new Error(`kicked: ${typeof reason === 'string' ? reason : JSON.stringify(reason)}`)) })
+        let settled = false
+        const spawnListener = this._listen(this.bot, 'spawn', () => finish())
+        const endListener = this._listen(this.bot, 'end', reason => finish(new Error(`the bot disconnected before spawning: ${reason}`)))
+        const kickedListener = this._listen(this.bot, 'kicked', reason => finish(new Error(`kicked: ${typeof reason === 'string' ? reason : JSON.stringify(reason)}`)))
+        const finish = error => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          this._unlisten(spawnListener)
+          this._unlisten(endListener)
+          this._unlisten(kickedListener)
+          if (error) reject(error)
+          else resolve()
+        }
+        const timer = setTimeout(() => finish(new Error('the bot did not spawn within 90 s')), 90000)
       })
     }
     const bot = this.bot
@@ -225,7 +254,7 @@ class Agent extends EventEmitter {
     this._lastInventory = inventory.counts(bot)
     // damage trace for the report: what hurt the bot and where (death causes are otherwise invisible)
     let lastHealth = bot.health
-    bot.on('health', () => {
+    this._listen(bot, 'health', () => {
       if (bot.health > 0) this._lastInventory = inventory.counts(bot)
       if (bot.health < lastHealth && bot.entity) {
         const p = bot.entity.position
@@ -246,16 +275,16 @@ class Agent extends EventEmitter {
     // death_info is the authoritative Bedrock source. It arrives shortly after death_animation,
     // so correlate the cause/message with the most recent death without guessing from localized chat.
     this._onDeathInfo = (packet) => this.onDeathInfo(packet)
-    bot._client?.on('death_info', this._onDeathInfo)
+    this._listen(bot._client, 'death_info', this._onDeathInfo)
     this._invTimer = setInterval(() => { if (bot.health > 0 && bot.entity) this._lastInventory = inventory.counts(bot) }, 2000)
-    bot.on('death', () => this.onDeath())
+    this._listen(bot, 'death', () => this.onDeath())
     // an ore the bot dug — whoever dug it (the pathfinder on its way, a shaft): it was mined (the milestones count
     // these events; a pickaxe swing that the pathfinder makes does not go through dig.mineAt)
     // (the block the bot is digging — or stopped digging a moment before the server's break arrived —, not one blown
     // up next to it; first among the listeners: mineflayer-pathfinder's stops — completes — the dig on this very
     // update, which clears targetDigBlock)
-    bot.on('diggingAborted', (block) => { if (block?.position) this._abortedDig = { pos: block.position.clone(), at: Date.now() } })
-    bot.prependListener('blockUpdate', (oldBlock, newBlock) => {
+    this._listen(bot, 'diggingAborted', (block) => { if (block?.position) this._abortedDig = { pos: block.position.clone(), at: Date.now() } })
+    this._listen(bot, 'blockUpdate', (oldBlock, newBlock) => {
       try {
         if (!oldBlock || !newBlock || !/_ore$/.test(oldBlock.name) || /_ore$/.test(newBlock.name)) return
         const p = oldBlock.position
@@ -263,16 +292,69 @@ class Agent extends EventEmitter {
         const dug = bot.targetDigBlock?.position?.equals?.(p) || (aborted && Date.now() - aborted.at < 2000 && aborted.pos.equals(p))
         if (dug) this.event('mine', { block: oldBlock.name, at: { x: p.x, y: p.y, z: p.z }, by: 'dig' })
       } catch {} // never in the way of the world's other listeners (the dig's completion)
-    })
-    bot.on('kicked', (reason) => this.event('kicked', { reason: typeof reason === 'string' ? reason : JSON.stringify(reason) }))
-    bot.on('end', (reason) => this.event('end', { reason: String(reason) }))
+    }, { prepend: true })
+    this._listen(bot, 'kicked', (reason) => this.event('kicked', { reason: typeof reason === 'string' ? reason : JSON.stringify(reason) }))
+    this._listen(bot, 'end', (reason) => this.event('end', { reason: String(reason) }))
     if (this.opts.safety) {
       this.safety = new Safety(bot, { ...(typeof this.opts.safety === 'object' ? this.opts.safety : {}), log: (msg) => this.event('log', { msg }) })
-      this.safety.on('intervention', (r) => this.event('safety', r))
+      this._listen(this.safety, 'intervention', (r) => this.event('safety', r))
       this.safety.start()
     }
     this.event('start', { username: bot.username, position: posOf(bot), gameMode: bot.game?.gameMode, inventory: inventory.counts(bot) })
+    this.started = true
     return this
+  }
+
+  _listen (emitter, event, listener, { once = false, prepend = false } = {}) {
+    if (!emitter) return null
+    const method = prepend ? 'prependListener' : once ? 'once' : 'on'
+    emitter[method](event, listener)
+    const entry = { emitter, event, listener }
+    this._botListeners.push(entry)
+    return entry
+  }
+
+  _unlisten (entry) {
+    if (!entry) return
+    entry.emitter.off?.(entry.event, entry.listener)
+    if (!entry.emitter.off) entry.emitter.removeListener?.(entry.event, entry.listener)
+    const index = this._botListeners.indexOf(entry)
+    if (index >= 0) this._botListeners.splice(index, 1)
+  }
+
+  _removeBotListeners () {
+    for (const entry of this._botListeners.splice(0)) {
+      entry.emitter.off?.(entry.event, entry.listener)
+      if (!entry.emitter.off) entry.emitter.removeListener?.(entry.event, entry.listener)
+    }
+  }
+
+  async _cleanupLifecycle (reason = 'agent stopped') {
+    this.cancelCurrentTask(reason)
+    this.started = false
+    this.safety?.stop()
+    this.safety = null
+    clearInterval(this._invTimer)
+    this._invTimer = null
+    this._removeBotListeners()
+    try { this.bot?.pathfinder?.setGoal(null) } catch {}
+    const bot = this.bot
+    if (!bot?._client) return
+    await new Promise(resolve => {
+      let done = false
+      const onEnd = () => finish()
+      const finish = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        bot.off?.('end', onEnd)
+        if (!bot.off) bot.removeListener?.('end', onEnd)
+        resolve()
+      }
+      bot.once('end', onEnd)
+      const timer = setTimeout(finish, 3000)
+      try { bot.quit(typeof reason === 'string' ? reason : reason?.message ?? 'agent stopped') } catch { finish() }
+    })
   }
 
   /** record + emit an event */
@@ -685,18 +767,9 @@ class Agent extends EventEmitter {
   }
 
   async stop (reason = 'agent stopped') {
-    this.cancelCurrentTask(reason)
-    this.safety?.stop()
-    clearInterval(this._invTimer)
-    if (this._onDeathInfo) this.bot?._client?.off('death_info', this._onDeathInfo)
-    try { this.bot?.pathfinder?.setGoal(null) } catch {}
-    if (this.bot && this.bot._client) {
-      await new Promise((resolve) => {
-        const timer = setTimeout(resolve, 3000)
-        this.bot.once('end', () => { clearTimeout(timer); resolve() })
-        try { this.bot.quit(reason) } catch { clearTimeout(timer); resolve() }
-      })
-    }
+    if (this._stopping) return this._stopping
+    this._stopping = this._cleanupLifecycle(reason)
+    try { await this._stopping } finally { this._stopping = null }
   }
 
   /** Abort the currently running skill, if one exists. Returns whether a task was active. */

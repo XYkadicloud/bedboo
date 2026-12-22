@@ -145,6 +145,7 @@ function nearestHostile (bot, { radius = 16, names, includeNeutral = false, excl
   const dead = deadEntities(bot)
   return bot.nearestEntity((e) => {
     if (e === bot.entity || dead.has(e)) return false
+    if (e.type === 'player') return false
     if (names ? !names.includes(e.name) : !isHostile(e, { includeNeutral })) return false
     if (exclude && exclude(e)) return false
     return e.position.distanceTo(bot.entity.position) <= radius
@@ -1037,7 +1038,7 @@ async function huntFor (bot, mob, count = 1, opts = {}) {
     if (Date.now() - started > timeout) throw new Error(`hunt for ${count} ${mob}: only ${killed} killed in ${timeout} ms`)
     if (bot.health <= 0) throw new Error(`the bot died hunting ${mob}`)
     if (opts.guard) await opts.guard.idle()
-    const target = bot.nearestEntity((e) => e.name === mob && !dead.has(e) && !failedTargets.has(e) && filter(e) &&
+    const target = bot.nearestEntity((e) => e.type !== 'player' && e !== bot.entity && e.name === mob && !dead.has(e) && !failedTargets.has(e) && filter(e) &&
       e.position.distanceTo(bot.entity.position) <= radius)
     if (!target) {
       // explore: a hop in a random direction (or to `exploreTo(bot)`), then look again

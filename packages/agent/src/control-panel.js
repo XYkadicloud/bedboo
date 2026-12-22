@@ -93,7 +93,11 @@ class ControlPanel {
     const pathname = new URL(request.url, 'http://' + request.headers.host).pathname
     if (request.method === 'GET' && CONTENT_TYPES[pathname]) return this._static(pathname, response)
     if (request.method === 'GET' && pathname === '/state') return json(response, 200, this.controller.panelState())
-    if (request.method !== 'POST' || !['/command', '/config', '/test-ai', '/mcp'].includes(pathname)) return json(response, 404, { error: '地址不存在' })
+    if (request.method === 'GET' && pathname === '/tasks') {
+      const tasks = typeof this.controller.mcpServer?.panelTasks === 'function' ? this.controller.mcpServer.panelTasks(50) : []
+      return json(response, 200, { tasks })
+    }
+    if (request.method !== 'POST' || !['/command', '/config', '/test-ai', '/mcp', '/connection', '/task'].includes(pathname)) return json(response, 404, { error: '地址不存在' })
     if (request.headers['x-bedboo'] !== this.csrf) return json(response, 403, { error: '本机请求校验失败，请刷新页面' })
     if (!String(request.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return json(response, 415, { error: '需要 application/json' })
     const body = await this._readJson(request)
@@ -108,24 +112,58 @@ class ControlPanel {
       const mcp = this.controller.mcpServer
       if (!mcp) return json(response, 503, { error: 'MCP 服务器对象不可用' })
       try {
-        if (body.action === 'status') return json(response, 200, { running: Boolean(mcp.httpServer?.listening), url: mcp.httpServer?.listening ? mcp.url : null, token: mcp.httpServer?.listening ? mcp.token : null, enabled: mcp.enabled })
+        if (body.action === 'status') {
+          return json(response, 200, {
+            running: Boolean(mcp.httpServer?.listening),
+            url: mcp.httpServer?.listening ? mcp.url : null,
+            noAuth: mcp.noAuth,
+            token: mcp.httpServer?.listening && !mcp.noAuth ? mcp.token : null,
+            enabled: mcp.enabled
+          })
+        }
         if (body.action === 'start-http') {
           this.controller.configure({ mcpEnabled: true })
-          await mcp.startHttp({ host: '127.0.0.1', port: 0 })
-          return json(response, 200, { running: true, url: mcp.url, token: mcp.token, enabled: mcp.enabled })
+          await mcp.startHttp({ host: '127.0.0.1', port: mcp.defaultPort })
+          return json(response, 200, {
+            running: true,
+            url: mcp.url,
+            noAuth: mcp.noAuth,
+            token: mcp.noAuth ? null : mcp.token,
+            enabled: mcp.enabled
+          })
         }
         await mcp.stopHttp()
         return json(response, 200, { running: false, enabled: mcp.enabled, transport: mcp.transport })
       } catch (error) { return json(response, 400, { error: error.message }) }
     }
-    if (pathname === '/command') {
-      if (typeof body.text !== 'string' || body.text.length > 240) return json(response, 400, { error: '指令长度必须在 1 到 240 字符之间' })
+    if (pathname === '/connection') {
+      if (typeof body.action !== 'string' || !['connect', 'reconnect'].includes(body.action)) return json(response, 400, { error: '连接操作无效' })
+      if (body.action === 'reconnect' && Object.keys(body).some(key => key !== 'action')) return json(response, 400, { error: '重连操作不接收连接参数' })
+      if (body.action === 'connect' && Object.keys(body).some(key => !['action', 'host', 'port', 'version', 'transport'].includes(key))) return json(response, 400, { error: '连接参数无效' })
+      if (typeof this.controller.reconnect !== 'function') return json(response, 503, { error: '当前控制器不支持服务器重连' })
       try {
-        this.controller.panelCommand(body.text)
+        const connection = await this.controller.reconnect(body.action === 'reconnect' ? {} : body)
+        return json(response, 200, { ok: true, connection })
+      } catch (error) {
+        return json(response, 400, { error: error.message, connection: this.controller.controlState?.().connection ?? null })
+      }
+    }
+    if (pathname === '/task') {
+      if (Object.keys(body).some(key => !['action', 'taskId'].includes(key)) || body.action !== 'cancel' || typeof body.taskId !== 'string' || !body.taskId) return json(response, 400, { error: '任务取消参数无效' })
+      const mcp = this.controller.mcpServer
+      if (!mcp || typeof mcp._callTool !== 'function') return json(response, 503, { error: 'MCP 任务服务不可用' })
+      const outcome = await mcp._callTool('bedboo_cancel_task', { taskId: body.taskId })
+      if (outcome?.isError) return json(response, 400, { error: outcome.content?.[0]?.text || '任务取消失败' })
+      return json(response, 200, outcome?.structuredContent ?? { ok: true })
+    }
+    if (pathname === '/command') {
+      if (Object.keys(body).some(key => !['text', 'forceAi'].includes(key)) || typeof body.text !== 'string' || body.text.trim().length < 1 || body.text.length > 240 || (body.forceAi !== undefined && typeof body.forceAi !== 'boolean')) return json(response, 400, { error: '指令参数无效，文本长度必须在 1 到 240 字符之间' })
+      try {
+        const result = this.controller.panelCommand(body.text, { forceAi: body.forceAi === true, source: 'panel' })
+        return json(response, 200, { ok: true, accepted: true, ...(result && typeof result.then !== 'function' ? { result } : {}) })
       } catch (error) {
         return json(response, 400, { error: error.message })
       }
-      return json(response, 200, { ok: true })
     }
     try {
       this.controller.configure(body)
